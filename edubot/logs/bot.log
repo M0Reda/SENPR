@@ -6,3 +6,7 @@ warmup: retrieval ready (4 docs) in 13.9s
 warmup: LLM 'qwen2.5:7b-instruct' resident in 95.4s
 warmup: retrieval ready (4 docs) in 9.2s
 warmup: LLM 'qwen2.5:7b-instruct' resident in 86.2s
+warmup: retrieval ready (4 docs) in 19.5s
+warmup: LLM 'qwen2.5:7b-instruct' resident in 36.2s
+warmup: retrieval ready (4 docs) in 17.4s
+warmup: LLM 'qwen2.5:7b-instruct' resident in 153.0s

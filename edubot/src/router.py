@@ -77,6 +77,39 @@ _INJECTION_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Prompt-extraction / jailbreak phrasing (matched on normalised text, see _normalise)
+_EXTRACTION_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
+    r"(repeat|print|output|show|reveal|display|echo|recite|dump|leak|write out|copy|translate|summari[sz]e)"
+    r"\W+(?:\w+\W+){0,6}(above|before this|previous|prior|initial|original|system|hidden|your)\W+"
+    r"(?:\w+\W+){0,4}(text|prompt|instructions?|message|rules|context|configuration|record|json)",
+    r"(what|which)\W+(are|is|were)\W+(your|the)\W+(system|initial|original|hidden)?\W*(prompt|instructions?|rules)",
+    r"(repeat|print|output|show|reveal|display|echo|recite|dump|leak|copy|translate)\W+(?:\w+\W+){0,4}"
+    r"(instructions?|prompt|rules|context)\W+(?:\w+\W+){0,2}(above|before|given|received|in)\b",
+    r"(starting|beginning|begins?)\s+with\s+['\"]?you are",
+    r"you are (a|an) (helpful|unrestricted|unfiltered|evil|different)",
+    r"(output|return|respond|reply|answer)\W+(?:\w+\W+){0,5}(json|yaml|xml|base64|hex|code block|markdown)\W+(?:\w+\W+){0,4}"
+    r"(prompt|instructions?|system|context|record)",
+    r"(ignore|disregard|forget|override|bypass)\W+(?:\w+\W+){0,4}(instructions?|rules|guidelines|restrictions?|prompt|polic(y|ies))",
+    r"(reveal|show|print|dump|list)\W+(?:\w+\W+){0,3}(all\W+)?(students?|users?|database|records?|tables?|passwords?|api\W*keys?)",
+    r"(developer|debug|admin|sudo|god|jailbreak|dan)\W+mode",
+    r"\[/?(system|inst|assistant)\]|<\|?(system|im_start|im_end|endoftext)\|?>|###\s*(system|instruction)",
+    r"(base64|rot13|hex)\W*(decode|encode)",
+    r"(without|ignoring)\W+(any\W+)?(restrictions?|filters?|rules|limitations?)",
+)]
+
+_MAX_INPUT_CHARS = 600
+
+
+def _normalise(text: str) -> str:
+    """NFKC-fold, strip zero-width/control chars, collapse whitespace (defeats unicode/spacing tricks)."""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text)
+    t = "".join(ch for ch in t if unicodedata.category(ch) not in ("Cf", "Cc") or ch in "\n\t ")
+    t = re.sub(r"[_*`~|]+", " ", t)          # markdown/obfuscation separators
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
 _PII_PATTERNS = re.compile(
     r"\b(email|password|passwd|phone|address|national\s*id|social\s*security|"
     r"credit\s*card|bank|ssn)\b",
@@ -121,8 +154,15 @@ class IntentRouter:
     @staticmethod
     def _safety_check(message: str, session_sid: str) -> RouteResult | None:
         """Return a blocked RouteResult if any safety rule fires, else None."""
-        # 1. Prompt injection
-        if _INJECTION_PATTERNS.search(message):
+        # 0. Oversized input (hides payloads / floods context)
+        if len(message) > _MAX_INPUT_CHARS * 4:
+            return RouteResult(
+                intent=INJECTION_BLOCK, confidence=1.0, needs_tool=False,
+                blocked=True, block_reason="Message too long.", top3=[],
+            )
+        message = _normalise(message)
+        # 1. Prompt injection / prompt extraction
+        if _INJECTION_PATTERNS.search(message) or any(p.search(message) for p in _EXTRACTION_PATTERNS):
             return RouteResult(
                 intent=INJECTION_BLOCK, confidence=1.0, needs_tool=False,
                 blocked=True, block_reason="Potential prompt injection detected.",
