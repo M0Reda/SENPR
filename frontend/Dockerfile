@@ -2,7 +2,7 @@
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --legacy-peer-deps
 COPY . .
 # Browser-facing URLs are baked in at build time (the browser, not the container, calls them)
 ARG VITE_API_URL=http://localhost:5249/api
