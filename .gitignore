@@ -1,2 +1,12 @@
-
 ollama_models/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
+bin/
+obj/
+edubot/data/
+edubot/logs/*.jsonl
+edubot/logs/*.log

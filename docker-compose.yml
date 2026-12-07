@@ -1,42 +1,121 @@
+name: edubot-portal
+
+# One compose file for the whole system:
+#   postgres -> db-seed -> backend (ASP.NET) -> frontend (React)       the portal
+#   ollama -> chatbot (Gradio) + advisor-app (Gradio)                   the AI advisor
+# The chatbot reads the SAME Postgres the backend writes to, and trusts the backend's JWT.
+#
+#   cp .env.example .env     (set JWT_SECRET + passwords)
+#   docker compose up -d --build
+
+x-edubot-build: &edubot-build
+  context: .
+  dockerfile: edubot/Dockerfile
+
+x-pg-url: &pg-url postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-edubot_db}
+
+x-chatbot-env: &chatbot-env
+  EDUBOT_DATABASE_URL: *pg-url
+  EDUBOT_DATA_DIR: /app/edubot/data
+  EDUBOT_REQUIRE_JWT: "1"
+  JWT_SECRET: ${JWT_SECRET:-CourseManagementApi-Super-Secret-Key-Min-32-Chars-Long!!}
+  JWT_ISSUER: ${JWT_ISSUER:-CourseManagementApi}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:-CourseManagementApiClients}
+  OLLAMA_HOST: http://ollama:11434
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+  GRADIO_SERVER_NAME: 0.0.0.0
+  PYTHONUNBUFFERED: "1"
+
+x-chatbot-volumes: &chatbot-volumes
+  - ./edubot/chroma_db:/app/edubot/chroma_db
+  - ./edubot/logs:/app/edubot/logs
+  - edubot_data:/app/edubot/data
+  - ./EduBot_Dataset_v1.2:/app/EduBot_Dataset_v1.2:ro
+
 services:
-  # â”€â”€ EduBot Web Application â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  edubot:
+  # ── PostgreSQL (schema auto-created on first start) ─────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: course-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-edubot_db}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/schema_postgres.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-edubot_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [edubot-network]
+
+  # ── One-shot seed: loads the dataset into an EMPTY database, never overwrites ──
+  db-seed:
+    build: *edubot-build
+    image: edubot-chatbot:latest
+    container_name: edubot-db-seed
+    restart: "no"
+    command: ["python", "/app/database/seed_from_csv.py"]
+    environment:
+      EDUBOT_DATABASE_URL: *pg-url
+      DATASET_DIR: /app/EduBot_Dataset_v1.2
+    volumes:
+      - ./database:/app/database:ro
+      - ./EduBot_Dataset_v1.2:/app/EduBot_Dataset_v1.2:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [edubot-network]
+
+  # ── Backend API (ASP.NET Core) ──────────────────────────────────────────
+  backend:
     build:
-      context: .
-      dockerfile: edubot/Dockerfile
-    container_name: edubot-app
+      context: ./CourseManagementApi
+    container_name: course-backend
+    restart: unless-stopped
+    environment:
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-edubot_db};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      ConnectionStrings__HangfireConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-edubot_db};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-postgres}
+      JwtSettings__SecretKey: ${JWT_SECRET:-CourseManagementApi-Super-Secret-Key-Min-32-Chars-Long!!}
+      JwtSettings__Issuer: ${JWT_ISSUER:-CourseManagementApi}
+      JwtSettings__Audience: ${JWT_AUDIENCE:-CourseManagementApiClients}
+    ports:
+      - "${BACKEND_PORT:-5249}:8080"
+    depends_on:
+      db-seed:
+        condition: service_completed_successfully   # users must exist before password hashes are fixed up
+    networks: [edubot-network]
+
+  # ── Frontend (React, served by nginx) ───────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      args:                       # URLs the BROWSER uses (not container names)
+        VITE_API_URL: http://localhost:${BACKEND_PORT:-5249}/api
+        VITE_CHATBOT_URL: http://localhost:${CHATBOT_PORT:-7860}
+        VITE_ADVISOR_URL: http://localhost:${ADVISOR_PORT:-7861}
+    container_name: course-frontend
     restart: unless-stopped
     ports:
-      - "${GRADIO_PORT:-7860}:7860"
-    environment:
-      - OLLAMA_HOST=${OLLAMA_HOST:-http://ollama:11434}
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b-instruct}
-      - GRADIO_SERVER_NAME=0.0.0.0
-      - GRADIO_SERVER_PORT=7860
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - ./edubot/chroma_db:/app/edubot/chroma_db
-      - ./edubot/logs:/app/edubot/logs
-      - ./EduBot_Dataset_v1.2:/app/EduBot_Dataset_v1.2:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - "${FRONTEND_PORT:-5173}:80"
     depends_on:
-      ollama:
-        condition: service_healthy
-      ollama-init:
-        condition: service_completed_successfully
-    networks:
-      - edubot-network
+      - backend
+    networks: [edubot-network]
 
-  # â”€â”€ Ollama LLM Service â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  # ── Ollama LLM ──────────────────────────────────────────────────────────
   ollama:
     image: ollama/ollama:latest
     container_name: edubot-ollama
-    environment:
-      - OLLAMA_KEEP_ALIVE=-1
-      - OLLAMA_FLASH_ATTENTION=1
-      - OLLAMA_NUM_PARALLEL=1
     restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_NUM_PARALLEL: "1"
     ports:
       - "${OLLAMA_PORT:-11434}:11434"
     volumes:
@@ -54,34 +133,90 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-    networks:
-      - edubot-network
+    networks: [edubot-network]
 
-  # â”€â”€ Automatic Model Puller â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   ollama-init:
     image: ollama/ollama:latest
     container_name: edubot-ollama-init
     restart: "no"
     environment:
-      - OLLAMA_HOST=http://ollama:11434
-      - MODEL=${OLLAMA_MODEL:-qwen2.5:7b-instruct}
+      OLLAMA_HOST: http://ollama:11434
+      MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
     entrypoint: ["/bin/sh", "-c"]
     command: >
-      "echo 'Waiting for Ollama service to start...' &&
-       until ollama list > /dev/null 2>&1; do sleep 2; done &&
-       echo 'Checking and pulling model: '$$MODEL &&
-       (ollama show $$MODEL > /dev/null 2>&1 && echo 'Model already installed, skipping pull' || ollama pull $$MODEL) &&
+      "until ollama list > /dev/null 2>&1; do sleep 2; done &&
+       (ollama show $$MODEL > /dev/null 2>&1 && echo 'Model already installed' || ollama pull $$MODEL) &&
        echo 'Model ready!'"
     depends_on:
       ollama:
         condition: service_healthy
-    networks:
-      - edubot-network
+    networks: [edubot-network]
+
+  # ── Chatbot for students (Gradio) ───────────────────────────────────────
+  chatbot:
+    build: *edubot-build
+    image: edubot-chatbot:latest
+    container_name: edubot-app
+    restart: unless-stopped
+    environment: *chatbot-env
+    ports:
+      - "${CHATBOT_PORT:-7860}:7860"
+    volumes: *chatbot-volumes
+    depends_on:
+      db-seed:
+        condition: service_completed_successfully
+      ollama:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    networks: [edubot-network]
+
+  # ── Advisor ticket inbox (Gradio) -- approves chatbot schedule proposals ──
+  advisor-app:
+    build: *edubot-build
+    image: edubot-chatbot:latest
+    container_name: edubot-advisor
+    restart: unless-stopped
+    command: ["python", "src/advisor_app.py"]
+    environment:
+      <<: *chatbot-env
+      GRADIO_SERVER_PORT: "7861"
+    ports:
+      - "${ADVISOR_PORT:-7861}:7861"
+    volumes: *chatbot-volumes
+    depends_on:
+      db-seed:
+        condition: service_completed_successfully
+    networks: [edubot-network]
+
+  # ── Optional Keycloak (not used by the current JWT login): --profile keycloak ──
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    container_name: course-keycloak
+    profiles: ["keycloak"]
+    restart: unless-stopped
+    command: start-dev
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-edubot_db}
+      KC_DB_USERNAME: ${POSTGRES_USER:-postgres}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      KC_DB_SCHEMA: keycloak
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [edubot-network]
 
 networks:
   edubot-network:
     driver: bridge
 
 volumes:
+  pgdata:
   ollama_models:
     name: edubot_ollama_models
+  edubot_data:

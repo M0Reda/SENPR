@@ -19,11 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str((ROOT / "../EduBot_Dataset_v1.2/scripts").resolve()))
 
-from advisor_tickets import TicketStore  # noqa: E402
+from advisor_tickets import default_store  # noqa: E402
 from bot import _get_db  # noqa: E402
 from schedule_planner import validate  # noqa: E402
 
-store = TicketStore()
+store = default_store()
 ICON = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "🟢"}
 COLS = ["ID", "Priority", "Danger", "Student", "Term", "Credits", "Created"]
 
@@ -39,7 +39,25 @@ def _rows(adv: str):
 
 
 def login(adv: str):
-    adv = adv.strip()
+    """Manual advisor-ID login (local development only; disabled when EDUBOT_REQUIRE_JWT=1)."""
+    from auth_jwt import require_jwt
+    if require_jwt():
+        return gr.update(), gr.update(visible=False), "🔒 Open the inbox from the portal.", "", []
+    return _enter(adv.strip())
+
+
+def auto_login(request: gr.Request):
+    """Advisor identity comes from the portal's verified JWT, never from user input."""
+    from auth_jwt import require_jwt, token_from_request, verify
+    who = verify(token_from_request(request))
+    if who and who["role"] == "Advisor":
+        return _enter(who["id"])
+    if require_jwt():
+        return gr.update(), gr.update(visible=False), "🔒 Advisor access only. Open this from the portal.", "", []
+    return gr.update(), gr.update(), "", "", []
+
+
+def _enter(adv: str):
     if adv not in _get_db().advisors:
         return gr.update(), gr.update(visible=False), "❌ Unknown advisor ID.", adv, []
     return gr.update(visible=False), gr.update(visible=True), f"Signed in as {adv}", adv, _rows(adv)
@@ -99,10 +117,13 @@ with gr.Blocks(title="EduBot — Advisor Inbox") as app:
         result = gr.Markdown()
 
     login_btn.click(login, [adv_in], [login_box, inbox, status, adv_state, table])
+    app.load(auto_login, None, [login_box, inbox, status, adv_state, table])
     refresh.click(lambda a: _rows(a), [adv_state], [table])
     tid_in.change(show, [adv_state, tid_in], [view])
     ok.click(lambda a, t, n: _decide(a, t, n, True), [adv_state, tid_in, note], [result, table])
     no.click(lambda a, t, n: _decide(a, t, n, False), [adv_state, tid_in, note], [result, table])
 
 if __name__ == "__main__":
-    app.launch(server_name="127.0.0.1", server_port=7861)
+    import os
+    app.launch(server_name=os.environ.get("GRADIO_SERVER_NAME", "127.0.0.1"),
+               server_port=int(os.environ.get("GRADIO_SERVER_PORT", "7861")))

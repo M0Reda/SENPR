@@ -18,8 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+import os
+
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB = ROOT / "data" / "tickets.db"
+DEFAULT_DB = Path(os.environ.get("EDUBOT_DATA_DIR", ROOT / "data")) / "tickets.db"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
@@ -53,6 +55,35 @@ class LocalRegistrationWriter:
                 "INSERT OR IGNORE INTO approved_registrations VALUES (?,?,?,?,?,?)",
                 (ticket["student_id"], ticket["term"], c["code"], offering_ids.get(c["code"]), ticket["id"], now),
             )
+
+
+class PgRegistrationWriter:
+    """Writes approved courses into the portal's `course_enrollments` table (idempotent)."""
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def write(self, conn, ticket, offering_ids):
+        missing = [c for c, o in offering_ids.items() if not o]
+        if missing:
+            raise ValueError(f"No published offering in {ticket['term']} for: {', '.join(missing)}. "
+                             "Publish those offerings, then approve again.")
+        import uuid
+
+        import psycopg
+        with psycopg.connect(self.dsn) as pg:          # one transaction: commit on success, rollback on error
+            for code, off in offering_ids.items():
+                pg.execute(
+                    "INSERT INTO course_enrollments (enrollment_id, offering_id, student_id) VALUES (%s,%s,%s) "
+                    "ON CONFLICT (offering_id, student_id) DO NOTHING",
+                    (f"ENR{uuid.uuid4().hex[:12].upper()}", off, ticket["student_id"]))
+
+
+def default_store() -> "TicketStore":
+    """Ticket store wired to the right registration target (Postgres when configured, else local table)."""
+    import os
+    dsn = os.environ.get("EDUBOT_DATABASE_URL", "")
+    return TicketStore(writer=PgRegistrationWriter(dsn) if dsn else None)
 
 
 def _now() -> str:

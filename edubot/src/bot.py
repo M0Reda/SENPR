@@ -78,9 +78,18 @@ def _data_stamp() -> tuple:
     return tuple(out)
 
 
+DATABASE_URL = os.environ.get("EDUBOT_DATABASE_URL", "")
+
+
 def _get_db(sid: str | None = None):
-    """Return the DB, reloading it whenever the data files changed or `sid` is unknown."""
+    """Return the DB. PostgreSQL mode (EDUBOT_DATABASE_URL) reads each student live on demand;
+    CSV mode reloads whenever the data files changed or `sid` is unknown."""
     global _db, _db_stamp
+    if DATABASE_URL:
+        if _db is None:
+            from pg_db import PgEduBotDB
+            _db = PgEduBotDB(DATABASE_URL)
+        return _db
     stamp = _data_stamp()
     stale = _db is None or stamp != _db_stamp or (sid is not None and sid not in _db.students)
     if stale:
@@ -806,12 +815,12 @@ class EduBot:
         """Build a deterministic proposal and file it as an advisor ticket. Nothing is registered here."""
         try:
             from schedule_planner import propose
-            from advisor_tickets import TicketStore
+            from advisor_tickets import default_store
             prop = propose(self._db, self._tools._rec(), self._sid)
             if prop["status"] != "ok":
                 return {"status": prop["status"], "note": prop.get("note") or "Could not build a valid schedule; "
                         "ask the student to contact their advisor.", "issues": prop.get("issues", [])}
-            t = TicketStore().create(prop)
+            t = default_store().create(prop)
             return {
                 "status": "SENT_TO_ADVISOR_FOR_APPROVAL",
                 "ticket_id": t["id"], "term": t["term"], "credit_hours": t["credit_hours"],

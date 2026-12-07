@@ -193,7 +193,8 @@ CREATE TABLE courses (
     lab_hours_per_week INT NOT NULL DEFAULT 2,
     passing_score NUMERIC(4, 1) NOT NULL DEFAULT 60.0,
     department VARCHAR(80) NOT NULL DEFAULT 'Computer Engineering',
-    description TEXT
+    description TEXT,
+    catalog_order INT NOT NULL DEFAULT 1000   -- tie-break order used by the chatbot's graduation planner
 );
 
 COMMENT ON TABLE courses IS 'Official Computer Engineering undergraduate curriculum catalog (180 total credit hours to graduate).';

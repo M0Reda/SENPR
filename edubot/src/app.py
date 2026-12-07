@@ -96,8 +96,28 @@ def _sidebar_info(sid: str) -> str:
 
 
 def login(student_id: str):
+    """Manual ID login (local development only; disabled when EDUBOT_REQUIRE_JWT=1)."""
+    from auth_jwt import require_jwt
+    if require_jwt():
+        return (gr.update(visible=True), gr.update(visible=False),
+                gr.update(value="🔒 Please open EduBot from the student portal.", visible=True), "", "")
+    return _enter(str(student_id).strip())
+
+
+def auto_login(request: gr.Request):
+    """Sign in from the portal's JWT (?token=…). The student ID comes from the verified token only."""
+    from auth_jwt import require_jwt, token_from_request, verify
+    who = verify(token_from_request(request))
+    if who and who["role"] == "Student":
+        return _enter(who["id"])
+    if require_jwt():
+        msg = "🔒 Please open EduBot from the student portal." if not who else "🔒 EduBot is for students."
+        return (gr.update(visible=True), gr.update(visible=False), gr.update(value=msg, visible=True), "", "")
+    return (gr.update(), gr.update(), gr.update(), "", "")      # dev: keep the manual login box
+
+
+def _enter(sid: str):
     """Validate the student ID and return the main chat interface."""
-    sid = str(student_id).strip()
     try:
         from bot import _get_db
         db = _get_db(sid)
@@ -351,6 +371,9 @@ def build_app() -> gr.Blocks:
 
         # ── Wire events ──────────────────────────────────────────────────────
         history_state = gr.State([])
+
+        app.load(auto_login, inputs=None,
+                 outputs=[login_panel, chat_panel, login_err, session_sid, sidebar_html])
 
         login_btn.click(
             login,

@@ -58,6 +58,11 @@ def validate(db, rec: dict, term: str, codes: list[str]) -> list[dict[str, str]]
     if summer and len(codes) > 3:
         issues.append({"level": "ERROR", "code": "", "msg": "Summer allows at most 3 courses (2 normally)."})
 
+    if hasattr(db, "active_holds"):                       # PostgreSQL mode: registration holds
+        for h in db.active_holds(rec["student"]["student_id"]):
+            issues.append({"level": "ERROR", "code": "",
+                           "msg": f"Registration blocked by {h['hold_type']} hold: {h['reason']}"})
+
     term_offerings = {o["course_code"] for o in db.offerings.values() if _label(db, o) == term}
     if not term_offerings:
         issues.append({"level": "WARN", "code": "", "msg": f"No offerings published yet for {term}; availability unverified."})
