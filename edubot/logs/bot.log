@@ -25,3 +25,5 @@ warmup: retrieval ready (1 docs) in 16.9s
 warmup: LLM 'llama3.2:3b' resident in 101.7s
 warmup: retrieval ready (1 docs) in 11.5s
 warmup: LLM 'llama3.2:3b' resident in 81.7s
+warmup: retrieval ready (1 docs) in 7.7s
+warmup: LLM 'llama3.2:3b' resident in 96.4s
