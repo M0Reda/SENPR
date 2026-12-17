@@ -27,7 +27,7 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries=10 \
     pandas numpy pyyaml scikit-learn pytest pytest-cov ollama
 RUN pip install --no-cache-dir --default-timeout=120 --retries=10 chromadb
 RUN pip install --no-cache-dir --default-timeout=120 --retries=10 sentence-transformers
-RUN pip install --no-cache-dir --default-timeout=120 --retries=10 gradio
+RUN pip install --no-cache-dir --default-timeout=120 --retries=10 fastapi uvicorn
 RUN pip install --no-cache-dir --default-timeout=120 --retries=10 -r /app/edubot/requirements.txt
 
 # Pre-download SentenceTransformer and CrossEncoder models into the image

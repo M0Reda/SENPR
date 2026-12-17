@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../services/api';
-import pixieService from '../services/pixieService';
 
 const formatSemesterHeading = (termSeason, academicYear) => {
   const season = termSeason || 'Term';
@@ -67,17 +66,6 @@ const StudentDashboard = () => {
   // Selected semester tab in Student Results slide bar
   const [selectedSemesterKey, setSelectedSemesterKey] = useState(null);
   const sliderRef = useRef(null);
-
-  // Floating Pixi chatbot state
-  const [chatOpen, setChatOpen] = useState(false);
-  const [chatInput, setChatInput] = useState('');
-  const [chatBusy, setChatBusy] = useState(false);
-  const [messages, setMessages] = useState([
-    {
-      sender: 'bot',
-      text: 'Hello! I am Pixi, your academic advising assistant. Ask me about your GPA, standing, remaining credits, schedule, current marks, or advisor.'
-    }
-  ]);
 
   useEffect(() => {
     const goHome = () => setActiveService('home');
@@ -363,68 +351,6 @@ const StudentDashboard = () => {
 
   const updateGpaGrade = (id, grade) => {
     setGpaRows((prev) => prev.map((r) => (r.id === id ? { ...r, grade } : r)));
-  };
-
-  // Pixie is powered by EduBot (backend LLM advisor). This local generator is only
-  // a fallback when the EduBot service cannot be reached.
-  const buildBotReply = (question) => {
-    const q = question.toLowerCase();
-    if (!student) return 'Your student profile is still loading. Please try again in a moment.';
-
-    const remainingCredits = Math.max(0, 180 - (student.totalCreditsCompleted || 0));
-
-    if (q.includes('gpa') || q.includes('standing') || q.includes('probation')) {
-      return `Your current cumulative GPA is ${student.gpa != null ? student.gpa.toFixed(1) : 'N/A'} / 4.0.\nAcademic Standing: ${student.standingStatus}\nLevel: Semester ${student.currentSemesterLevel} (${student.enrollmentPhase}).`;
-    }
-    if (q.includes('credit') || q.includes('graduat')) {
-      return `You have completed ${student.totalCreditsCompleted} out of 180 credit hours.\nRemaining credits to graduate: ${remainingCredits} credit hours.`;
-    }
-    if (q.includes('schedule') || q.includes('timetable') || q.includes('class')) {
-      if (schedule.length === 0) return 'You have no classes scheduled for the current semester.';
-      const lines = schedule.map(
-        (s) => `• ${s.dayOfWeek} ${s.startTime}-${s.endTime}: ${s.courseCode} (${s.sessionType}) — ${s.building}, ${s.roomNumber}`
-      );
-      return `Your Fall 2026/2027 weekly schedule:\n${lines.join('\n')}`;
-    }
-    if (q.includes('advisor') || q.includes('contact')) {
-      return `Your assigned academic advisor is ${student.advisorName} (ID: ${student.advisorId}).`;
-    }
-    if (q.includes('mark') || q.includes('current') || q.includes('this semester')) {
-      if (enrollments.length === 0) return 'You have no in-progress courses registered for Fall 2026/2027.';
-      const lines = enrollments.map(
-        (e) => `• ${e.courseCode} (${e.courseTitle}): 7th Week = ${e.seventhWeekScore ?? '-'}/30, 12th Week = ${e.twelfthWeekScore ?? '-'}/20`
-      );
-      return `Here are your Fall 2026/2027 in-progress marks:\n${lines.join('\n')}`;
-    }
-    if (q.includes('fail') || q.includes('repeat') || q.includes('retake')) {
-      const failed = transcript.filter((t) => t.status === 'Failed');
-      if (failed.length === 0) return 'Great news! You have no outstanding failed courses to repeat.';
-      const lines = failed.map((t) => `• ${t.courseCode} (${t.courseTitle}) — ${formatSemesterHeading(t.termSeason, t.academicYear)}`);
-      return `Outstanding failed courses to repeat:\n${lines.join('\n')}`;
-    }
-
-    return `I can help with your academic record, ${student.fullName}!\nTry asking about:\n• Your GPA & academic standing\n• Credits completed (${student.totalCreditsCompleted}/180)\n• Weekly class schedule\n• Current Fall 2026/2027 marks\n• Failed courses or your advisor`;
-  };
-
-  const sendMessage = async (text) => {
-    const trimmed = text.trim();
-    if (!trimmed || chatBusy) return;
-    setChatInput('');
-    setChatBusy(true);
-    setMessages((prev) => [...prev, { sender: 'user', text: trimmed }, { sender: 'bot', text: 'Pixie is thinking…', pending: true }]);
-    let reply;
-    try {
-      reply = await pixieService.ask(trimmed);
-    } catch (err) {
-      reply = `${err.message}\n\n(Offline answer)\n${buildBotReply(trimmed)}`;
-    }
-    setMessages((prev) => [...prev.filter((m) => !m.pending), { sender: 'bot', text: reply }]);
-    setChatBusy(false);
-  };
-
-  const handleChatSubmit = (e) => {
-    e.preventDefault();
-    sendMessage(chatInput);
   };
 
   if (loading) {
@@ -1376,92 +1302,6 @@ const StudentDashboard = () => {
           </div>
         )}
       </main>
-
-      {/* FLOATING PIXI CHATBOT (BOTTOM-RIGHT ICON + POPUP DRAWER) */}
-      {chatOpen && (
-        <div className="educhat-floating-panel">
-          <div className="educhat-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-              <img src="/pixi.jpg" alt="Pixi" className="pixi-header-avatar" />
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '1.05rem' }}>Pixi</div>
-                <div style={{ fontSize: '0.78rem', opacity: 0.85 }}>
-                  Academic Advisor · {student.universityId}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setChatOpen(false)}
-              style={{
-                background: 'rgba(255,255,255,0.16)',
-                color: '#fff',
-                border: 'none',
-                borderRadius: '50%',
-                width: '30px',
-                height: '30px',
-                cursor: 'pointer',
-                fontWeight: '700',
-                fontSize: '1rem'
-              }}
-              aria-label="Close Pixi"
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="educhat-messages">
-            {messages.map((msg, idx) => (
-              <div key={idx} className={`educhat-bubble ${msg.sender}`} style={{ whiteSpace: 'pre-wrap' }}>
-                {msg.text}
-              </div>
-            ))}
-          </div>
-
-          <div className="educhat-chips">
-            {[
-              'What is my GPA?',
-              'Credits left?',
-              'My schedule',
-              'Current marks',
-              'My advisor'
-            ].map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                className="educhat-chip"
-                onClick={() => sendMessage(prompt)}
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
-
-          <form className="educhat-input-bar" onSubmit={handleChatSubmit}>
-            <input
-              type="text"
-              className="form-control"
-              placeholder="Ask Pixi..."
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              style={{ padding: '0.55rem 0.8rem', fontSize: '0.92rem' }}
-            />
-            <button type="submit" className="btn btn-primary" style={{ padding: '0.55rem 1.1rem' }} disabled={chatBusy}>
-              {chatBusy ? '…' : 'Send'}
-            </button>
-          </form>
-        </div>
-      )}
-
-      <button
-        type="button"
-        className="educhat-fab"
-        onClick={() => setChatOpen((prev) => !prev)}
-        aria-label="Open Pixi"
-        title="Chat with Pixi"
-      >
-        <img src="/pixi.jpg" alt="Pixi" className="pixi-fab-img" />
-      </button>
     </div>
   );
 };

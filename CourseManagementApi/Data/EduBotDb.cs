@@ -36,6 +36,32 @@ public class EduBotDb
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        // 1b. Ensure schedule_tickets table exists for advisor approval workflow
+        const string createTicketsSql = @"
+            CREATE TABLE IF NOT EXISTS schedule_tickets (
+                id SERIAL PRIMARY KEY,
+                student_id VARCHAR(20) NOT NULL REFERENCES students(student_id) ON DELETE CASCADE,
+                advisor_id VARCHAR(20) NOT NULL REFERENCES advisors(advisor_id) ON DELETE RESTRICT,
+                term VARCHAR(40) NOT NULL,
+                courses_json JSONB NOT NULL,
+                credit_hours INT NOT NULL,
+                priority VARCHAR(10) NOT NULL,
+                danger_level VARCHAR(20) NOT NULL,
+                reasons_json JSONB NOT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                decided_at TIMESTAMP WITH TIME ZONE,
+                decided_by VARCHAR(20),
+                decision_note TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_schedule_tickets_advisor ON schedule_tickets(advisor_id, status);
+            CREATE INDEX IF NOT EXISTS idx_schedule_tickets_student ON schedule_tickets(student_id, term, status);";
+
+        await using (var ticketCmd = new NpgsqlCommand(createTicketsSql, conn))
+        {
+            await ticketCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         // 2. Replace placeholder seed hashes with real BCrypt hashes so seeded users can log in
         const string placeholderHash = "$2b$12$e8Y2bZ7QYV9vQ4mB1cZ0g.o7hH5kM6lK3pW1yT9xP8uQ0rS5vW2qK";
         const string brokenAdminHash = ".o7hH5kM6lK3pW1yT9xP8uQ0rS5vW2qK";

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import ProtectedRoute from './components/ProtectedRoute';
-import AssistantWidget from './components/AssistantWidget';
+import PixieWidget from './components/PixieWidget';
 
 // Pages
 import Home from './pages/Home';
@@ -110,7 +110,7 @@ function AppLayout() {
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </div>
-      <AssistantWidget />
+      <PixieWidget />
       {showScrollTop && (
         <button
           type="button"

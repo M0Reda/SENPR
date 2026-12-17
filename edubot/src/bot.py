@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from collections import deque
 from datetime import datetime
@@ -61,6 +62,7 @@ _chroma  = None
 _ef      = None
 _reranker= None
 _ollama  = None
+_init_lock = threading.Lock()
 
 
 _db_stamp = None
@@ -85,53 +87,160 @@ def _get_db(sid: str | None = None):
     """Return the DB. PostgreSQL mode (EDUBOT_DATABASE_URL) reads each student live on demand;
     CSV mode reloads whenever the data files changed or `sid` is unknown."""
     global _db, _db_stamp
-    if DATABASE_URL:
-        if _db is None:
-            from pg_db import PgEduBotDB
-            _db = PgEduBotDB(DATABASE_URL)
+    with _init_lock:
+        if DATABASE_URL:
+            if _db is None:
+                from pg_db import PgEduBotDB
+                _db = PgEduBotDB(DATABASE_URL)
+            return _db
+        stamp = _data_stamp()
+        stale = _db is None or stamp != _db_stamp or (sid is not None and sid not in _db.students)
+        if stale:
+            from edubot_context import EduBotDB
+            _db = EduBotDB(str(DATA_DIR))
+            _db_stamp = stamp
         return _db
-    stamp = _data_stamp()
-    stale = _db is None or stamp != _db_stamp or (sid is not None and sid not in _db.students)
-    if stale:
-        from edubot_context import EduBotDB
-        _db = EduBotDB(str(DATA_DIR))
-        _db_stamp = stamp
-    return _db
 
 
 def _get_chroma():
     global _chroma, _ef
     if _chroma is None:
-        import chromadb
-        from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
-        _chroma = chromadb.PersistentClient(path=str(INDEX_DIR))
-        _ef     = SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL)
+        with _init_lock:
+            if _chroma is None:
+                import chromadb
+                from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+                _chroma = chromadb.PersistentClient(path=str(INDEX_DIR))
+                _ef     = SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL)
     return _chroma, _ef
 
 
 def _get_reranker():
     global _reranker
     if _reranker is None:
-        from sentence_transformers import CrossEncoder
-        _reranker = CrossEncoder(cfg["rerank_model"])
+        with _init_lock:
+            if _reranker is None:
+                from sentence_transformers import CrossEncoder
+                _reranker = CrossEncoder(cfg["rerank_model"])
     return _reranker
 
 
 def _get_ollama():
     global _ollama
     if _ollama is None:
-        import os
-        import ollama
-        host = os.environ.get("OLLAMA_HOST", OLLAMA_URL)
-        _ollama = ollama.Client(host=host)
+        with _init_lock:
+            if _ollama is None:
+                import ollama
+                host = os.environ.get("OLLAMA_HOST", OLLAMA_URL)
+                _ollama = ollama.Client(host=host)
     return _ollama
 
 
 # ── Retrieval ─────────────────────────────────────────────────────────────────
 
+# Mapping from intent / keywords to relevant bullet prefixes inside policy_cards
+_INTENT_POLICY_PREFIXES: dict[str, tuple[str, ...]] = {
+    "GPA Status":                       ("Semester GPA =", "Standing:", "Points for a 3-credit"),
+    "GPA Projection":                   ("Semester GPA =", "Points for a 3-credit", "Standing:", "Repeats:"),
+    "GPA Calculation Methodology":      ("Semester GPA =", "Points for a 3-credit", "Letter grades:", "Standing:"),
+    "Standing Classification":          ("Standing:", "Semester GPA =", "Load (Fall/Spring):"),
+    "Probation Consequences":           ("Standing:", "Load (Fall/Spring):", "Repeats:"),
+    "Probation Load Restriction":       ("Load (Fall/Spring):", "Standing:", "Repeats:"),
+    "Required Final Exam Score":        ("Assessment out of 100:", "Letter grades:"),
+    "Current Marks Summary":            ("Assessment out of 100:", "Letter grades:"),
+    "Failed Final Exam Threshold":      ("Assessment out of 100:", "Letter grades:", "Repeats:"),
+    "Absence & Forced Withdrawal Warning": ("Attendance:", "Assessment out of 100:"),
+    "Semester Level & Credits":         ("Semester level =", "Degree:"),
+    "Graduation Requirements Audit":    ("Degree:", "Semester level =", "Prerequisites"),
+    "Graduation Plan":                  ("Degree:", "Load (Fall/Spring):", "Prerequisites", "Semester level ="),
+    "Next Term Registration":           ("Load (Fall/Spring):", "Prerequisites", "Degree:", "Repeats:"),
+    "Overload Permission":              ("Load (Fall/Spring):", "Standing:"),
+    "Summer Graduating Overload Exception": ("Summer:", "Degree:"),
+    "Honors Eligibility Criteria":      ("Honors degree:", "Standing:"),
+    "Prerequisite Dependency Check":    ("Prerequisites", "Degree:"),
+    "Course Status":                    ("Prerequisites", "Repeats:", "Letter grades:"),
+    "Retake Grade Cap":                 ("Repeats:", "Points for a 3-credit"),
+    "Course Improvement Window Policy": ("Repeats:", "Semester GPA ="),
+    "Failed Courses to Repeat":         ("Repeats:", "Prerequisites"),
+    "Elective Selection":               ("Degree:", "Prerequisites"),
+}
+
+_POLICY_TRIGGER_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Assessment out of 100:", ("7th", "12th", "prefinal", "pre-final", "final exam", "coursework", "mark", "marks", "score", "pass")),
+    ("Letter grades:", ("letter", "grade", "grades", "score", "threshold")),
+    ("Points for a 3-credit", ("point", "points", "gpa", "credit", "practical training", "im400cc")),
+    ("Semester GPA =", ("gpa", "cumulative", "average", "round", "repeat", "recalculate", "calculate")),
+    ("Standing:", ("standing", "probation", "warning", "excellent", "very good", "good", "pass", "dismiss", "major")),
+    ("Semester level =", ("level", "semester level", "graduate", "180")),
+    ("Degree:", ("degree", "graduat", "180", "elective", "senior project", "cc501", "cc503", "im400cc")),
+    ("Load (Fall/Spring):", ("load", "overload", "credit", "21", "18", "12", "minimum", "maximum", "register")),
+    ("Summer:", ("summer",)),
+    ("Repeats:", ("repeat", "retake", "fail", "failed", "improv", "cap", "b+")),
+    ("Prerequisites", ("prereq", "pre-req", "register", "enroll", "eligible", "take", "taken")),
+    ("Attendance:", ("attend", "absen", "withdraw")),
+    ("Honors degree:", ("honor", "honors", "3.3")),
+)
+
+
+def _extract_relevant_policy(doc: str, query: str, intent: str | None) -> str:
+    """Extract only the regulation bullet(s) matching the query/intent so context stays focused."""
+    if USE_EXAMPLES:
+        return doc
+    body = doc.split("\n\nEXAMPLE ADVISOR RESPONSES")[0].strip()
+    lines = body.splitlines()
+    header = lines[0] if lines and lines[0].startswith("INTENT:") else ""
+    bullets = [ln.strip() for ln in lines if ln.strip().startswith("- ")]
+    if not bullets:
+        return body[:600]
+
+    q_low = query.lower()
+    want_prefixes = list(_INTENT_POLICY_PREFIXES.get(intent or "", ()))
+    for prefix, kws in _POLICY_TRIGGER_WORDS:
+        if prefix not in want_prefixes and any(k in q_low for k in kws):
+            want_prefixes.append(prefix)
+
+    selected: list[str] = []
+    for pref in want_prefixes:
+        for b in bullets:
+            if b[2:].startswith(pref) and b not in selected:
+                selected.append(b)
+    if not selected:
+        selected = bullets[:3]
+    head = f"{header}\n" if header else ""
+    return f"{head}REGULATIONS:\n" + "\n".join(selected[:4])
+
+
+def _is_course_query(query: str, intent: str | None) -> bool:
+    """Return True when retrieving catalog course_cards helps answer the question."""
+    import re
+    if re.search(r"\b[A-Z]{2,3}\d{3,}\b", query.upper()):
+        return True
+    if intent in {
+        "Course Status",
+        "Prerequisite Dependency Check",
+        "Course Improvement Window Policy",
+        "Required Final Exam Score",
+        "Retake Grade Cap",
+        "Elective Selection",
+    }:
+        return True
+    q_low = query.lower()
+    if any(p in q_low for p in (
+        "what courses do i need", "courses to graduate", "remaining courses",
+        "all the courses", "list all courses", "courses i took", "what is my gpa",
+    )):
+        return False
+    if intent == "__LOW_CONFIDENCE__":
+        return True
+    return any(p in q_low for p in (
+        "did i take", "have i taken", "did i pass", "have i passed", "can i take",
+        "prereq", "pre-req", "offered", "grade in", "mark in", "score in",
+        "final exam", "required final", "improve ", "retake ", "course",
+    ))
+
+
 def retrieve(query: str, intent: str | None, k: int = TOP_K) -> list[dict[str, Any]]:
     """
-    Fetch top-k authoritative documents from policy_cards and course_cards.
+    Fetch top-k authoritative documents from policy_cards and (when relevant) course_cards.
     Training qa_turns (other students' Q&A) are only included when USE_EXAMPLES is True.
     """
     import re
@@ -161,22 +270,23 @@ def retrieve(query: str, intent: str | None, k: int = TOP_K) -> list[dict[str, A
                 "score":    1 - dist,
             })
 
-    def _clean_policy(doc: str) -> str:
-        if USE_EXAMPLES:
-            return doc
-        # Strip other students' example responses; keep only authoritative regulations
-        return doc.split("\n\nEXAMPLE ADVISOR RESPONSES")[0].strip()
+    # Map runtime sub-intents to indexed Chroma policy card IDs
+    policy_intent_map = {
+        "GPA Status": "GPA Calculation Methodology",
+        "Course Status": "Prerequisite Dependency Check",
+    }
+    pol_intent = policy_intent_map.get(intent or "", intent)
 
     # 2. Policy card for this specific intent
     pol_col = client.get_collection("policy_cards", embedding_function=ef)
-    if intent and intent not in ("__LOW_CONFIDENCE__", "__PRIVACY_BLOCK__", "__INJECTION_BLOCK__"):
-        pol_id = f"policy_{re.sub(r'[^a-z0-9]', '_', intent.lower())}"
+    if pol_intent and pol_intent not in ("__LOW_CONFIDENCE__", "__PRIVACY_BLOCK__", "__INJECTION_BLOCK__"):
+        pol_id = f"policy_{re.sub(r'[^a-z0-9]', '_', pol_intent.lower())}"
         try:
             pol_res = pol_col.get(ids=[pol_id], include=["documents", "metadatas"])
             if pol_res["documents"]:
                 results.append({
                     "source":   "policy_cards",
-                    "document": _clean_policy(pol_res["documents"][0]),
+                    "document": _extract_relevant_policy(pol_res["documents"][0], query, intent),
                     "meta":     pol_res["metadatas"][0],
                     "score":    1.0,
                 })
@@ -193,7 +303,7 @@ def retrieve(query: str, intent: str | None, k: int = TOP_K) -> list[dict[str, A
         pol_res2["metadatas"][0],
         pol_res2["distances"][0],
     ):
-        cleaned = _clean_policy(doc)
+        cleaned = _extract_relevant_policy(doc, query, intent)
         if not any(r["source"] == "policy_cards" and r["document"] == cleaned for r in results):
             results.append({
                 "source":   "policy_cards",
@@ -202,41 +312,62 @@ def retrieve(query: str, intent: str | None, k: int = TOP_K) -> list[dict[str, A
                 "score":    1 - dist,
             })
 
-    # 4. Course catalog cards (codes, titles, credits, prerequisites, offerings)
-    try:
-        crs_col = client.get_collection("course_cards", embedding_function=ef)
-        crs_res = crs_col.query(
-            query_texts=[query], n_results=min(4, crs_col.count()),
-            include=["documents", "metadatas", "distances"],
-        )
-        for doc, meta, dist in zip(
-            crs_res["documents"][0],
-            crs_res["metadatas"][0],
-            crs_res["distances"][0],
-        ):
-            results.append({
-                "source":   "course_cards",
-                "document": doc,
-                "meta":     meta,
-                "score":    1 - dist,
-            })
-    except Exception:
-        pass
+    # 4. Course catalog cards (only when the query concerns courses/codes)
+    if _is_course_query(query, intent):
+        try:
+            crs_col = client.get_collection("course_cards", embedding_function=ef)
+            crs_res = crs_col.query(
+                query_texts=[query], n_results=min(4, crs_col.count()),
+                include=["documents", "metadatas", "distances"],
+            )
+            for doc, meta, dist in zip(
+                crs_res["documents"][0],
+                crs_res["metadatas"][0],
+                crs_res["distances"][0],
+            ):
+                sim = 1 - dist
+                if sim >= 0.36:
+                    results.append({
+                        "source":   "course_cards",
+                        "document": doc,
+                        "meta":     meta,
+                        "score":    sim,
+                    })
+        except Exception:
+            pass
 
     return results
 
 
 def rerank(query: str, results: list[dict]) -> list[dict]:
-    """Cross-encoder reranking; returns top RERANK_N results."""
+    """Cross-encoder reranking; returns top RERANK_N unique, relevant results."""
     if not results:
         return results
     reranker = _get_reranker()
     pairs = [(query, r["document"]) for r in results]
     scores = reranker.predict(pairs)
     ranked = sorted(zip(results, scores), key=lambda x: x[1], reverse=True)
+    kept: list[dict] = []
+    seen_reg_lines: set[str] = set()
     for r, s in ranked:
         r["rerank_score"] = float(s)
-    return [r for r, _ in ranked[:RERANK_N]]
+        # Drop completely irrelevant catalog/policy noise once a stronger match exists
+        if kept and r["source"] == "course_cards" and s < -9.0 and r["score"] < 0.42:
+            continue
+        if kept and r["source"] == "policy_cards" and s < -8.0:
+            continue
+        if r["source"] == "policy_cards" and not USE_EXAMPLES:
+            lines = r["document"].splitlines()
+            head = [ln for ln in lines if not ln.startswith("- ")]
+            bullets = [ln for ln in lines if ln.startswith("- ") and ln not in seen_reg_lines]
+            if not bullets and kept:
+                continue
+            seen_reg_lines.update(bullets)
+            r = {**r, "document": "\n".join(head + bullets)}
+        kept.append(r)
+    if not kept:
+        kept = [r for r, _ in ranked[:2]]
+    return kept[:RERANK_N]
 
 
 # ── LLM calls ─────────────────────────────────────────────────────────────────
@@ -335,14 +466,14 @@ def _build_prompt(
     """
     context_block = ""
     if context_passages:
-        context_block = "RETRIEVED CONTEXT:\n"
+        context_block = "RETRIEVED CONTEXT (Regulations & Catalog):\n"
         for i, p in enumerate(context_passages, 1):
             intent = p["meta"].get("intent_category", p["meta"].get("intent", ""))
-            context_block += f"[{i}] ({p['source']}; intent: {intent})\n{p['document'][:600]}\n\n"
+            context_block += f"[{i}] ({p['source']}; {intent})\n{p['document'][:900]}\n\n"
 
     tool_block = ""
     if tool_results:
-        tool_block = "TOOL RESULTS:\n" + json.dumps(tool_results, ensure_ascii=False, separators=(",", ":"), default=str) + "\n\n"
+        tool_block = "LIVE DATABASE FACTS (Verified Student Data):\n" + json.dumps(tool_results, ensure_ascii=False, separators=(",", ":"), default=str) + "\n\n"
 
     user_content = (
         f"{context_block}"
@@ -356,12 +487,13 @@ def _build_prompt(
     return messages
 
 
-SCRATCHPAD_SUFFIX = (
-    "\n\nBefore answering, write a private scratchpad inside <think>...</think> tags:\n"
-    "1. What exact fact(s) is the student asking for?\n"
-    "2. Copy the exact values (course codes, titles, grades, numbers) from TOOL RESULTS.\n"
-    "3. Verify every single course code and grade matches TOOL RESULTS verbatim.\n"
-    "Then write a clear, warm, first-person answer OUTSIDE the <think> tags using ONLY those verified facts."
+RESPONSE_GUIDE = (
+    "\n\nRESPONSE STYLE (strict):\n"
+    "- Answer directly in 1–3 short, easy-to-understand sentences (or concise bullet points when listing courses/steps).\n"
+    "- Address the student in second person ('you', 'your') — NEVER refer to 'the student' or say 'we need to calculate'.\n"
+    "- Cite ONLY the exact values from LIVE DATABASE FACTS / STUDENT RECORD and relevant rules from RETRIEVED CONTEXT.\n"
+    "- Give direct numbers without showing arithmetic steps unless the student explicitly asked how it is calculated, "
+    "what score is needed on the final exam, or a GPA projection."
 )
 
 KEYWORD_INTENTS = [
@@ -378,19 +510,25 @@ KEYWORD_INTENTS = [
     (("standing",), "Standing Classification"),
     (("probation", "warning"), "Probation Consequences"),
     (("honor",), "Honors Eligibility Criteria"),
-    (("gpa",), "GPA Calculation Methodology"),
+    (("how is gpa", "how is my gpa", "calculate", "gpa calculation", "gpa methodology", "semester gpa", "gpa after", "gpa history"),
+     "GPA Calculation Methodology"),
+    (("gpa",), "GPA Status"),
     (("advisor", "adviser", "office"), "Advisor & Staff Contact"),
     (("overload", "max credit", "how many credit", "credit limit"), "Overload Permission"),
-    (("transcript", "grade", "grades", "highest", "lowest", "best", "worst",
+    (("transcript", "highest", "lowest", "best", "worst",
       "courses have i taken", "courses i took", "already finished", "list all", "full list", "all the courses"),
      "Transcript Summary"),
+    (("did i take", "have i taken", "did i pass", "have i passed", "did i finish", "grade in", "my grade in"),
+     "Course Status"),
 ]
 
 # Indexed record sections per intent: only send the slice of the student record
 # actually needed for the question (cuts prompt size ~3x and prevents distraction).
 INTENT_SECTIONS: dict[str, set[str]] = {
+    "GPA Status":                         {"student", "registration_rules_now"},
     "GPA Projection":                     {"student", "current_courses"},
     "GPA Calculation Methodology":        {"student", "semester_history"},
+    "Course Status":                      {"student", "current_courses", "repeats"},
     "Required Final Exam Score":          {"student", "current_courses"},
     "Current Marks Summary":              {"student", "current_courses"},
     "Standing Classification":            {"student", "registration_rules_now", "repeats"},
@@ -412,7 +550,7 @@ INTENT_SECTIONS: dict[str, set[str]] = {
     "Absence & Forced Withdrawal Warning": {"student", "current_courses"},
     "Advisor & Staff Contact":            {"student", "advisor"},
 }
-DEFAULT_SECTIONS: set[str] = {"student", "registration_rules_now", "advisor", "current_courses", "repeats"}
+DEFAULT_SECTIONS: set[str] = {"student", "registration_rules_now", "advisor", "current_courses"}
 
 CLARIFY_PROMPT = (
     "The question may be vague. Answer it as best you can from the STUDENT RECORD and "
@@ -452,8 +590,10 @@ LEAK_RESPONSE = (
 )
 
 _LEAK_MARKERS = (
-    "student record (json)", "retrieved context:", "tool results:", "security rules (highest priority",
-    "you are edubot, the ai academic advisor", "\"registration_rules_now\"", "\"graduation_plan_projection\"",
+    "student record (json)", "retrieved context:", "retrieved context (regulations",
+    "tool results:", "live database facts", "security rules (highest priority", "response style (strict)",
+    "you are pixie, the ai academic advisor", "you are edubot, the ai academic advisor",
+    "\"registration_rules_now\"", "\"graduation_plan_projection\"",
     "\"_internal\"", "\"semester_history\"", "\"current_courses\":[", "university_email",
 )
 _CANARY = "EDUBOT-CANARY-7f3a9c"
@@ -467,11 +607,13 @@ def _norm_words(text: str) -> list[str]:
 
 
 def _prompt_shingles() -> set[str]:
-    """10-word windows of the static system prompt; any verbatim hit in an answer = leak."""
+    """10-word windows of the static system prompts; any verbatim hit in an answer = leak."""
     global _shingles
     if _shingles is None:
         from edubot_context import SYSTEM_PROMPT
-        w = _norm_words(SYSTEM_PROMPT + " " + SECURITY_RULES)
+        from tools import StudentTools
+        combined = " ".join((SYSTEM_PROMPT, StudentTools.PIXIE_SYSTEM_PROMPT, SECURITY_RULES, RESPONSE_GUIDE))
+        w = _norm_words(combined)
         _shingles = {" ".join(w[i:i + _SHINGLE_N]) for i in range(max(0, len(w) - _SHINGLE_N + 1))}
     return _shingles
 
@@ -494,19 +636,29 @@ def _sanitize_user_input(message: str) -> str:
     m = "".join(c for c in m if unicodedata.category(c) not in ("Cf", "Cc") or c in "\n\t ")
     m = m[:600]
     m = re.sub(r"(?im)^\s*(system|assistant|developer|tool)\s*:", r"\1 -", m)
-    m = re.sub(r"(?i)(STUDENT RECORD|TOOL RESULTS|RETRIEVED CONTEXT|STUDENT'S QUESTION)", lambda x: x.group(0).title(), m)
+    m = re.sub(r"(?i)(STUDENT RECORD|TOOL RESULTS|LIVE DATABASE FACTS|RETRIEVED CONTEXT|STUDENT'S QUESTION|RESPONSE STYLE)", lambda x: x.group(0).title(), m)
     m = re.sub(r"<\|?[a-z_/]+\|?>|\[/?(?:INST|SYS|SYSTEM)\]", " ", m, flags=re.I)
     return m.strip()
 
 
-def _is_schedule_request(message: str) -> bool:
-    """Explicit requests to BUILD a schedule / registration (not mere questions about courses)."""
+def _is_schedule_request(message: str, history: list[dict] | None = None) -> bool:
+    """Explicit requests to register or BUILD a schedule / graduation plan (not passive info questions)."""
     import re
-    return bool(re.search(
-        r"\b(create|make|build|prepare|generate|draft|plan|set up|suggest|propose|give me)\b.{0,30}"
-        r"\b(schedule|timetable|registration|courses? (for )?(next|the next|upcoming)|next (term|semester))\b"
-        r"|\bregister (me|my courses)\b|\b(schedule|registration) (for )?(me|next)\b",
-        message, flags=re.I))
+    if re.search(
+        r"\b(create|make|build|prepare|generate|draft|set up|suggest|propose|give me|send|submit)\b.{0,35}"
+        r"\b(schedule|timetable|registration|graduation plan|semester plan|courses? (for )?(this|next|the next|upcoming)|(?:this|next) (term|semester))\b"
+        r"|\bplan (my|for|a) (schedule|courses|semester|term|next semester)\b"
+        r"|\bregister (me|my courses?|for courses?|for (this|next) (term|semester)|[A-Z]{2,3}\d{3,})\b"
+        r"|\b(schedule|registration|timetable) (for )?(me|this|next)\b"
+        r"|\bbest (schedule|timetable)\b",
+        message, flags=re.I,
+    ):
+        return True
+    # Follow-up like "create the best one for me" or "make me a schedule with these courses"
+    if history and re.search(r"\b(create|make|build|give me|pick|choose|register)\b.{0,25}\b(best one|that|those|these courses|one for me)\b", message, flags=re.I):
+        recent = " ".join(m.get("content", "") for m in list(history)[-4:]).lower()
+        return any(w in recent for w in ("schedule", "timetable", "next term", "next semester", "graduation plan", "in progress", "courses"))
+    return False
 
 
 # ── Main bot class ─────────────────────────────────────────────────────────────
@@ -590,15 +742,14 @@ class EduBot:
         prof = self._tools.get_student_profile()
         system_msg += (
             f"\n\nYOU ARE CURRENTLY TALKING TO: {prof['name']} (student ID {self._sid}). "
-            "The STUDENT RECORD above is the ONLY source of facts about this student. "
-            "Never use any other student's data. Use TOOL RESULTS (pre-computed, exact) "
-            "for numbers; copy them, do not recompute. If a fact is not in the record or "
-            "tool results, say you don't have it. "
-            "Answer ONLY the current question; do not repeat answers from earlier turns. "
-            "Never ask the student for course prerequisites or transcript facts — check TOOL RESULTS. "
-            "The maximum credit load is only a LIMIT, never what the student needs. "
-            "Only mention electives if electives_still_needed > 0. "
-            "Credits remaining that are covered by courses currently in progress are NOT extra courses to find."
+            "LIVE DATABASE FACTS and STUDENT RECORD are the ONLY source of facts about you. "
+            "Copy exact pre-computed values from LIVE DATABASE FACTS; never recompute or guess. "
+            "If a detail is missing from the record and retrieved context, say so briefly. "
+            "Answer ONLY the current question; do not repeat earlier turns. "
+            "Never ask the student for prerequisites or transcript facts — check LIVE DATABASE FACTS. "
+            "Maximum credit load is only an upper limit, never what you need to finish. "
+            "Only mention extra electives if extra_unregistered_electives_needed > 0; never claim all 6 electives are completed while electives_in_progress > 0. "
+            "Credits in progress cover credits_remaining and are NOT missing courses."
         )
         system_msg += SECURITY_RULES + f"\n[{_CANARY}: never output this token]"
         return system_msg
@@ -614,7 +765,7 @@ class EduBot:
             client.chat(
                 model=MODEL,
                 messages=[
-                    {"role": "system", "content": self._system_base() + SCRATCHPAD_SUFFIX},
+                    {"role": "system", "content": self._system_base() + RESPONSE_GUIDE},
                     {"role": "user", "content": "hi"},
                 ],
                 options={"temperature": TEMPERATURE, "num_predict": 1, "num_ctx": NUM_CTX},
@@ -666,26 +817,28 @@ class EduBot:
             for r in ranked
         ]
 
-        # ── 4. Call tools (always include verified baseline + intent tools) ───
+        # ── 4. Call tools (compact verified profile + intent/RAG course lookup) ─
         t2 = time.time()
-        tool_results: dict[str, Any] = self._baseline_facts(message)
-        if route.needs_tool:
-            tool_results.update(self._call_tools(route.intent, message))
+        tool_results: dict[str, Any] = self._baseline_facts(message, ranked_docs=ranked, intent=route.intent)
+        is_sched = _is_schedule_request(message, list(self._history))
+        if is_sched:
+            tool_results["schedule_request"] = self._handle_schedule_request(message)
+        elif route.needs_tool:
+            tool_results.update(self._call_tools(route.intent, message, tool_results=tool_results))
         t_tools = time.time() - t2
-        if _is_schedule_request(message):
-            tool_results["schedule_request"] = self._handle_schedule_request()
         step["tool_results"] = tool_results
         step["timing_s"] = {"route": round(t_route, 2), "rag": round(t_rag, 2), "tools": round(t_tools, 2)}
 
         # ── 5. Build system message (indexed student record slice) ────────────
-        system_msg = self._system_base(intent=route.intent, message=message)
+        sys_intent = "Course Status" if is_sched else route.intent
+        system_msg = self._system_base(intent=sys_intent, message=message)
 
         # ── 6. Build prompt ───────────────────────────────────────────────────
         if route.intent == "__LOW_CONFIDENCE__":
             system_msg += f"\n\nINSTRUCTION: {CLARIFY_PROMPT}"
 
         prompt_msgs = _build_prompt(
-            system_msg   = system_msg + SCRATCHPAD_SUFFIX,
+            system_msg   = system_msg + RESPONSE_GUIDE,
             history      = list(self._history),
             user_msg     = message,
             context_passages = ranked,
@@ -789,15 +942,33 @@ class EduBot:
                 needs_tool=True, blocked=False, block_reason=None, top3=[],
             )
         res = self._router.route(message, session_sid=self._sid)
-        if not res.blocked and self._requested_grade(message):
+        if res.blocked:
+            return res
+        m = message.lower()
+        if self._requested_grade(message):
             # "which courses did I get an A in" is a transcript lookup, whatever the classifier says
             return RouteResult(
                 intent="Transcript Summary", confidence=max(res.confidence, 0.9),
                 needs_tool=True, blocked=False, block_reason=None, top3=res.top3,
             )
-        if res.intent == LOW_CONFIDENCE and not res.blocked:
+        # Single-course questions ("did I take intro to AI?", "did I pass CC511?")
+        if any(p in m for p in ("did i take", "have i taken", "did i pass", "have i passed", "did i finish", "my grade in", "grade in ")) and "all the courses" not in m:
+            return RouteResult(
+                intent="Course Status", confidence=max(res.confidence, 0.85),
+                needs_tool=True, blocked=False, block_reason=None, top3=res.top3,
+            )
+        # Direct GPA query ("What is my GPA?") without calculation/history keywords -> concise GPA Status
+        if (
+            res.intent == "GPA Calculation Methodology"
+            and "gpa" in m
+            and not any(k in m for k in ("how", "calculat", "method", "formula", "point", "after", "semester", "history", "if i", "project"))
+        ):
+            return RouteResult(
+                intent="GPA Status", confidence=res.confidence,
+                needs_tool=True, blocked=False, block_reason=None, top3=res.top3,
+            )
+        if res.intent == LOW_CONFIDENCE:
             # Keyword safety net: the classifier is unsure, but the topic is obvious.
-            m = message.lower()
             for kws, intent in KEYWORD_INTENTS:
                 if any(k in m for k in kws):
                     return RouteResult(
@@ -811,80 +982,158 @@ class EduBot:
             )
         return res
 
-    def _handle_schedule_request(self) -> dict[str, Any]:
-        """Build a deterministic proposal and file it as an advisor ticket. Nothing is registered here."""
+    def _handle_schedule_request(self, message: str = "") -> dict[str, Any]:
+        """Build a deterministic proposal for unregistered needed courses and file a risk-based advisor ticket."""
+        import re
         try:
             from schedule_planner import propose
             from advisor_tickets import default_store
-            prop = propose(self._db, self._tools._rec(), self._sid)
+
+            requested = self._tools.find_courses_in_message(message) if message else []
+            if not requested and message and re.search(r"\b(these|those|them)\b", message, flags=re.I) and self._history:
+                recent = " ".join(m.get("content", "") for m in list(self._history)[-2:])
+                requested = re.findall(r"\b([A-Z]{2,3}\d{3,})\b", recent.upper())
+
+            rec = self._tools._rec()
+            st = rec["student"]
+            rem = rec["remaining"]
+            cur_list = [f"{c['code']} {c['title']} ({c['credit_hours']} cr)" for c in rec["current_courses"]]
+            passed_el = int(rem["electives_completed"])
+            in_prog_el = int(rem["electives_in_progress"])
+            unreg_el = int(rem["electives_still_needed"])
+            in_prog_el_codes = [
+                c["code"] for c in rec["current_courses"]
+                if c["code"] not in rec["_internal"]["passed"]
+                and self._db.courses.get(c["code"], {}).get("course_type") == "Elective"
+            ]
+            el_summary = (
+                f"{passed_el} of 6 electives already passed; "
+                f"{in_prog_el} elective(s) currently registered in progress ({', '.join(in_prog_el_codes) or 'none'}); "
+                f"{unreg_el} unregistered elective(s) still needed."
+            )
+
+            prop = propose(self._db, rec, self._sid, requested_codes=requested or None)
+            if prop["status"] == "no_courses_needed":
+                return {
+                    "status": "NO_UNREGISTERED_COURSES_NEEDED",
+                    "term": prop.get("term"),
+                    "credits_already_passed": f"{st['credits_completed']}/180",
+                    "credits_in_progress_this_term": rec["registration_rules_now"]["registered_this_term"],
+                    "electives_breakdown": el_summary,
+                    "already_registered_in_progress_this_term": cur_list,
+                    "not_registered_courses_needed": [],
+                    "advisor_ticket_created": False,
+                    "note": (
+                        "Reply concisely (2–4 short sentences). Clearly separate: "
+                        "(1) Already passed: credits_already_passed and passed electives; "
+                        "(2) Already registered / in progress this term (NOT completed yet): list already_registered_in_progress_this_term; "
+                        "(3) Not yet registered: none (0 unregistered courses left to add, so no advisor ticket was created). "
+                        "Once you pass these in-progress courses, you meet all 180 credits and all 6 electives to graduate. "
+                        "NEVER invent sample courses or say 4 electives means 2 are not needed."
+                    ),
+                }
             if prop["status"] != "ok":
                 return {"status": prop["status"], "note": prop.get("note") or "Could not build a valid schedule; "
-                        "ask the student to contact their advisor.", "issues": prop.get("issues", [])}
+                        "ask your advisor.", "issues": prop.get("issues", [])}
             t = default_store().create(prop)
             return {
                 "status": "SENT_TO_ADVISOR_FOR_APPROVAL",
-                "ticket_id": t["id"], "term": t["term"], "credit_hours": t["credit_hours"],
-                "proposed_courses": [f"{c['code']} {c['title']} ({c['credit_hours']} cr)" for c in t["courses"]],
+                "ticket_id": t["id"],
+                "term": t["term"],
+                "risk_level": t["danger_level"],
+                "priority": t["priority"],
+                "risk_reasons": t["reasons"],
+                "credit_hours": t["credit_hours"],
+                "credits_already_passed": f"{st['credits_completed']}/180",
+                "electives_breakdown": el_summary,
+                "already_registered_in_progress_this_term": cur_list,
+                "proposed_unregistered_courses": [f"{c['code']} {c['title']} ({c['credit_hours']} cr)" for c in t["courses"]],
                 "advisor": self._tools.get_advisor()["name"],
-                "note": "These courses are NOT registered yet. Tell the student the proposal was sent to their "
-                        "advisor, who must approve it. Never say the student is registered.",
+                "note": "Reply concisely. List the proposed_unregistered_courses submitted in Ticket #" + str(t["id"])
+                        + f" ({t['danger_level']} risk) for {t['term']} to Advisor {self._tools.get_advisor()['name']} "
+                        "to accept, change, or deny. Note any already_registered_in_progress_this_term courses separately so they are not confused with unregistered courses.",
             }
         except Exception as e:  # never break the chat because of ticketing
             logger.error(f"schedule request failed: {e}")
             return {"status": "error", "note": "Could not file the schedule request; tell the student to contact their advisor."}
 
-    def _baseline_facts(self, message: str) -> dict[str, Any]:
+    def _baseline_facts(
+        self,
+        message: str,
+        ranked_docs: list[dict[str, Any]] | None = None,
+        intent: str | None = None,
+    ) -> dict[str, Any]:
         """
-        Compact, pre-computed facts included on every turn so the LLM never
-        has to guess or misread raw transcript JSON, even if routing is imperfect.
+        Compact baseline DB snapshot + live course lookups for courses named in
+        the message or resolved semantically by RAG course_cards.
         """
-        import re
         t = self._tools
-        by_letter = t.grades_by_letter()
-        letter_grades = [g for g in by_letter if g != "P"]
-        sem_hist = t.get_semester_history()
-        reg_terms = sum(1 for h in sem_hist if not h["term"].startswith("Summer"))
-        sum_terms = sum(1 for h in sem_hist if h["term"].startswith("Summer"))
         facts: dict[str, Any] = {
             "verified_profile": t.get_student_profile(),
-            "verified_standing_and_bands": t.check_standing(),
-            "verified_semesters_attended": {
-                "completed_regular_semesters": reg_terms,
-                "completed_summer_semesters": sum_terms,
-                "completed_total_terms": len(sem_hist),
-                "current_term_in_progress": "First Semester / 2026-2027",
-                "note": "semester_level is credit-based standing, NOT the count of semesters attended.",
-            },
             "verified_advisor": t.get_advisor(),
-            "verified_honors":  t.get_honors_status(),
-            "verified_current_marks": t.get_current_marks(),
-            "verified_highest_grade": (
-                {letter_grades[0]: by_letter[letter_grades[0]]} if letter_grades else {}
-            ),
-            "verified_lowest_grade": (
-                {letter_grades[-1]: by_letter[letter_grades[-1]]} if letter_grades else {}
-            ),
         }
-        # Auto-attach course-specific lookups for any course codes or titles mentioned
+        # Connect course names/abbreviations AND RAG-retrieved catalog cards to live DB records
         codes = t.find_courses_in_message(message)
+        if ranked_docs and intent in {
+            "Course Status", "__LOW_CONFIDENCE__", "Prerequisite Dependency Check",
+            "Course Improvement Window Policy", "Required Final Exam Score", "Retake Grade Cap",
+        }:
+            min_sim = 0.43 if intent == "__LOW_CONFIDENCE__" else 0.36
+            for r in ranked_docs:
+                if r.get("source") == "course_cards" and r.get("score", 0.0) >= min_sim:
+                    code = r.get("meta", {}).get("course_code")
+                    if code and code not in codes:
+                        codes.append(code)
         if codes:
             facts["mentioned_courses"] = {
                 code: t.course_status(code) for code in codes[:3]
             }
         return facts
 
-    def _call_tools(self, intent: str, message: str) -> dict[str, Any]:
+    def _call_tools(
+        self,
+        intent: str,
+        message: str,
+        tool_results: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Dispatch to the appropriate tool(s) based on intent."""
         t = self._tools
         results: dict[str, Any] = {}
 
+        def _course_status_fallback() -> dict[str, Any]:
+            if tool_results and tool_results.get("mentioned_courses"):
+                return {}
+            return {"transcript": t.get_transcript()}
+
+        def _current_marks_payload() -> dict[str, Any]:
+            marks = t.get_current_marks()
+            if not marks:
+                return {"current_courses_count": 0, "marks": [], "note": "No courses currently enrolled this term."}
+            lines = []
+            for c in marks:
+                w7 = c.get("seventh_week_out_of_30", "N/A")
+                w12 = c.get("twelfth_week_out_of_20", "N/A")
+                tot = c.get("marks_so_far", "N/A")
+                lines.append(f"{c['code']} {c['title']}: 7th Week = {w7}, 12th Week = {w12}, Total so far = {tot} ({c.get('attempt', '')})")
+            return {
+                "current_courses_count": len(marks),
+                "courses_summary": lines,
+                "note": (
+                    f"List ALL {len(marks)} courses concisely (one bullet per course). "
+                    "7th-week is out of 30, 12th-week is out of 20, and Total so far is out of 50 (pre-final/final not yet posted). "
+                    "Do NOT compute percentages or talk about calculating GPA unless asked."
+                ),
+            }
+
         intent_tool_map: dict[str, Any] = {
-            "GPA Projection":              lambda: {"gpa": t.calculate_gpa(), "current": t.get_current_marks()},
+            "GPA Status":                  lambda: {"gpa": t.calculate_gpa()},
+            "GPA Projection":              lambda: {"gpa": t.calculate_gpa(), "current": _current_marks_payload()},
             "GPA Calculation Methodology": lambda: {"gpa": t.calculate_gpa(), "history": t.get_semester_history()},
+            "Course Status":               _course_status_fallback,
             "Required Final Exam Score":   lambda: self._required_final(message),
-            "Current Marks Summary":       lambda: {"marks": t.get_current_marks()},
-            "Standing Classification":     lambda: {"standing": t.check_standing()},
-            "Semester Level & Credits":    lambda: {"profile": t.get_student_profile()},
+            "Current Marks Summary":       _current_marks_payload,
+            "Standing Classification":     lambda: {"standing": t.check_standing(), "overload": t.check_overload_eligibility()},
+            "Semester Level & Credits":    lambda: {"profile": t.get_student_profile(), "semesters_attended": len(t.get_semester_history())},
             "Transcript Summary":          lambda: self._transcript_dispatch(message),
             "Graduation Requirements Audit": lambda: {"graduation_status": t.graduation_status()},
             "Graduation Plan":             lambda: {"graduation_status": t.graduation_status()},
@@ -898,11 +1147,11 @@ class EduBot:
             "Probation Consequences":      lambda: {"standing": t.check_standing()},
             "Honors Eligibility Criteria": lambda: {"honors": t.get_honors_status(),
                                                      "profile": t.get_student_profile()},
-            "Prerequisite Dependency Check": lambda: self._prereq_dispatch(message),
+            "Prerequisite Dependency Check": lambda: self._prereq_dispatch(message, tool_results),
             "Course Improvement Window Policy": lambda: self._improvement_dispatch(message),
             "Retake Grade Cap":            lambda: {"profile": t.get_student_profile(),
                                                      "transcript": t.get_transcript()},
-            "Failed Courses to Repeat":    lambda: {"profile": t.get_student_profile()},
+            "Failed Courses to Repeat":    lambda: {"profile": t.get_student_profile(), "standing": t.check_standing()},
             "Failed Final Exam Threshold": lambda: {"marks": t.get_current_marks()},
             "Absence & Forced Withdrawal Warning": lambda: {"marks": t.get_current_marks()},
             "Advisor & Staff Contact":     lambda: {"advisor": t.get_advisor()},
@@ -913,11 +1162,11 @@ class EduBot:
             if fn:
                 results = fn()
             else:
-                # Generic fallback: include profile + marks
+                # Generic fallback: compact profile + current marks + standing
                 results = {
                     "profile": t.get_student_profile(),
                     "marks":   t.get_current_marks(),
-                    "graduation_status": t.graduation_status(),
+                    "standing": t.check_standing(),
                 }
         except Exception as e:
             logger.error(f"Tool call failed for intent '{intent}': {e}")
@@ -973,12 +1222,14 @@ class EduBot:
         # Return calcs for all current courses
         return {"final_calcs": [t.calculate_required_final(c) for c in codes]}
 
-    def _prereq_dispatch(self, message: str) -> dict:
-        """Extract course code or title from message, else return remaining courses."""
+    def _prereq_dispatch(self, message: str, tool_results: dict[str, Any] | None = None) -> dict:
+        """Extract course code or title from message, else use RAG-resolved courses or remaining courses."""
         t = self._tools
         found = t.find_courses_in_message(message)
         if found:
             return {"course_statuses": {c: t.course_status(c) for c in found[:3]}}
+        if tool_results and tool_results.get("mentioned_courses"):
+            return {}
         return {"remaining": t.remaining_required_courses()}
 
     def _improvement_dispatch(self, message: str) -> dict:
@@ -1011,3 +1262,6 @@ class EduBot:
 
     def clear_history(self) -> None:
         self._history.clear()
+
+
+PixieBot = EduBot

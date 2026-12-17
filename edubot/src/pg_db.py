@@ -111,6 +111,24 @@ class PgEduBotDB(EduBotDB):
         return self._q("SELECT hold_type::text AS hold_type, reason FROM student_holds "
                        "WHERE student_id=%s AND is_active AND blocks_registration", (sid,))
 
+    def offering_enrollment_counts(self, term: str) -> dict[str, tuple[int, int]]:
+        """Return {course_code: (enrolled_count, max_capacity)} live for `term`."""
+        rows = self._q(
+            "SELECT o.course_code, COALESCE(o.max_capacity, 50) AS max_capacity, "
+            "COUNT(e.enrollment_id) AS enrolled "
+            "FROM course_offerings o "
+            "LEFT JOIN course_enrollments e ON e.offering_id = o.offering_id "
+            "WHERE o.semester_id = %s "
+            "GROUP BY o.course_code, o.max_capacity",
+            (term,),
+        )
+        out: dict[str, tuple[int, int]] = {}
+        for r in rows:
+            code = r["course_code"]
+            prev_e, prev_cap = out.get(code, (0, int(r["max_capacity"])))
+            out[code] = (prev_e + int(r["enrolled"]), max(prev_cap, int(r["max_capacity"])))
+        return out
+
     # ── catalogue (small, cached) ─────────────────────────────────────────
     def _catalog(self) -> dict:
         if self._cat and time.monotonic() - self._cat[0] < CATALOG_TTL:
@@ -124,6 +142,7 @@ class PgEduBotDB(EduBotDB):
             prereq.setdefault(p["course_code"], []).append(p["prereq_course_code"])
         offerings = {o["offering_id"]: o for o in self._q(
             "SELECT o.offering_id, o.course_code, o.professor_id, o.instructor_id, "
+            "COALESCE(o.max_capacity, 50) AS max_capacity, "
             "s.term_season::text AS semester_term, s.academic_year "
             "FROM course_offerings o JOIN academic_semesters s ON s.semester_id = o.semester_id")}
         plan_order = sorted([c for c, v in courses.items() if v["course_type"] == "Required"],

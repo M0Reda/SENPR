@@ -34,6 +34,12 @@ def test_health(client):
     assert client.get("/api/health").json() == {"status": "ok"}
 
 
+def test_root_is_api_only_no_gradio(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert r.json() == {"service": "pixie-api", "status": "ok"}
+
+
 def test_chat_uses_token_identity(client):
     r = client.post("/api/chat", json={"message": "what is my gpa"}, headers={"Authorization": f"Bearer {tok()}"})
     assert r.status_code == 200

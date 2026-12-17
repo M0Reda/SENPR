@@ -10,3 +10,18 @@ warmup: retrieval ready (4 docs) in 19.5s
 warmup: LLM 'qwen2.5:7b-instruct' resident in 36.2s
 warmup: retrieval ready (4 docs) in 17.4s
 warmup: LLM 'qwen2.5:7b-instruct' resident in 153.0s
+warmup: retrieval ready (4 docs) in 13.3s
+Model llama3.2:3b not found on Ollama server; pulling (first run only)...
+warmup: retrieval ready (4 docs) in 8.6s
+Model llama3.2:3b not found on Ollama server; pulling (first run only)...
+warmup: retrieval ready (4 docs) in 33.0s
+warmup: LLM 'llama3.2:3b' resident in 147.6s
+warmup: retrieval ready (4 docs) in 10.7s
+warmup: retrieval ready (4 docs) in 10.1s
+warmup: LLM 'llama3.2:3b' resident in 70.6s
+warmup: retrieval ready (1 docs) in 9.7s
+warmup: LLM 'llama3.2:3b' resident in 77.4s
+warmup: retrieval ready (1 docs) in 16.9s
+warmup: LLM 'llama3.2:3b' resident in 101.7s
+warmup: retrieval ready (1 docs) in 11.5s
+warmup: LLM 'llama3.2:3b' resident in 81.7s

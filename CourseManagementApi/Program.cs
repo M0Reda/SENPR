@@ -62,6 +62,7 @@ builder.Services.AddScoped<IInstructorService, InstructorService>();
 builder.Services.AddScoped<IStudentService, StudentService>();
 builder.Services.AddScoped<ICourseService, CourseService>();
 builder.Services.AddScoped<IEnrollmentService, EnrollmentService>();
+builder.Services.AddScoped<ITicketService, TicketService>();
 builder.Services.AddScoped<RefreshTokenCleanupJob>();
 
 // ── Hangfire (PostgreSQL storage on edubot_db) ───────────────────────

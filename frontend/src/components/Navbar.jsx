@@ -21,6 +21,7 @@ const Navbar = () => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [showProfileDetails, setShowProfileDetails] = useState(false);
   const [profile, setProfile] = useState(null);
+  const [pendingTickets, setPendingTickets] = useState(0);
   const dropdownRef = useRef(null);
 
   useEffect(() => {
@@ -46,6 +47,17 @@ const Navbar = () => {
         .then((res) => setProfile(res.data))
         .catch(() => {});
     }
+
+    const fetchPendingCount = () => {
+      if (role === 'Advisor' || role === 'Admin') {
+        api.get('/tickets', { params: { status: 'PENDING' } })
+          .then((res) => setPendingTickets(Array.isArray(res.data) ? res.data.length : 0))
+          .catch(() => {});
+      }
+    };
+    fetchPendingCount();
+    window.addEventListener('tickets-updated', fetchPendingCount);
+    return () => window.removeEventListener('tickets-updated', fetchPendingCount);
   }, [isAuthenticated, role, user?.id]);
 
   useEffect(() => {
@@ -86,7 +98,26 @@ const Navbar = () => {
         )}
       </Link>
 
-      <div className="navbar-links">
+      <div className="navbar-links" style={{ gap: '1.25rem' }}>
+        {isAuthenticated && (role === 'Advisor' || role === 'Admin') && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ padding: '0.45rem 0.95rem', fontSize: '0.86rem', gap: '0.45rem' }}
+            onClick={() => {
+              const target = role === 'Admin' ? '/admin-dashboard?tab=tickets' : '/instructor-dashboard?tab=tickets';
+              navigate(target);
+              window.dispatchEvent(new Event('portal-open-tickets'));
+            }}
+          >
+            <span>Schedule Tickets</span>
+            {pendingTickets > 0 && (
+              <span style={{ background: '#ffffff', color: 'var(--primary)', borderRadius: '999px', padding: '0.05rem 0.5rem', fontSize: '0.76rem', fontWeight: '800' }}>
+                {pendingTickets}
+              </span>
+            )}
+          </button>
+        )}
         {isAuthenticated ? (
           <div className="profile-menu-wrapper" ref={dropdownRef}>
             <button

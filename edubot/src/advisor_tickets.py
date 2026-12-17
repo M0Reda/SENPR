@@ -1,24 +1,19 @@
 """
 advisor_tickets.py -- schedule tickets + advisor approval
 =========================================================
-Bot creates a PENDING ticket; only the student's own advisor can approve/reject.
-Approving re-validates against the live data and writes ALL courses in one
-transaction (idempotent: re-approving never duplicates).
-
-The registration write goes through a RegistrationWriter. The default one
-writes to the local `approved_registrations` table; replace it with a Postgres
-writer (INSERT into your enrolments table) once the production schema is fixed.
+Bot creates a PENDING ticket in PostgreSQL (`schedule_tickets` when
+EDUBOT_DATABASE_URL is set, or SQLite for local unit tests); the portal
+backend (`TicketsController`) + Advisor frontend handle review & approval.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
-
-import os
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = Path(os.environ.get("EDUBOT_DATA_DIR", ROOT / "data")) / "tickets.db"
@@ -36,6 +31,24 @@ CREATE TABLE IF NOT EXISTS approved_registrations (
   student_id TEXT NOT NULL, term TEXT NOT NULL, course_code TEXT NOT NULL,
   offering_id TEXT, ticket_id INTEGER NOT NULL, created_at TEXT NOT NULL,
   UNIQUE (student_id, term, course_code)
+);
+"""
+_PG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schedule_tickets (
+  id SERIAL PRIMARY KEY,
+  student_id VARCHAR(20) NOT NULL REFERENCES students(student_id) ON DELETE CASCADE,
+  advisor_id VARCHAR(20) NOT NULL REFERENCES advisors(advisor_id) ON DELETE RESTRICT,
+  term VARCHAR(40) NOT NULL,
+  courses_json JSONB NOT NULL,
+  credit_hours INT NOT NULL,
+  priority VARCHAR(10) NOT NULL,
+  danger_level VARCHAR(20) NOT NULL,
+  reasons_json JSONB NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  decided_at TIMESTAMP WITH TIME ZONE,
+  decided_by VARCHAR(20),
+  decision_note TEXT NOT NULL DEFAULT ''
 );
 """
 _DANGER_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
@@ -57,33 +70,56 @@ class LocalRegistrationWriter:
             )
 
 
-class PgRegistrationWriter:
-    """Writes approved courses into the portal's `course_enrollments` table (idempotent)."""
+class PgTicketStore:
+    """Writes PENDING schedule tickets directly to the portal's PostgreSQL `schedule_tickets` table."""
 
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
-    def write(self, conn, ticket, offering_ids):
-        missing = [c for c, o in offering_ids.items() if not o]
-        if missing:
-            raise ValueError(f"No published offering in {ticket['term']} for: {', '.join(missing)}. "
-                             "Publish those offerings, then approve again.")
-        import uuid
-
+    def _connect(self):
         import psycopg
-        with psycopg.connect(self.dsn) as pg:          # one transaction: commit on success, rollback on error
-            for code, off in offering_ids.items():
-                pg.execute(
-                    "INSERT INTO course_enrollments (enrollment_id, offering_id, student_id) VALUES (%s,%s,%s) "
-                    "ON CONFLICT (offering_id, student_id) DO NOTHING",
-                    (f"ENR{uuid.uuid4().hex[:12].upper()}", off, ticket["student_id"]))
+        from psycopg.rows import dict_row
+        return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
+
+    def create(self, prop: dict[str, Any]) -> dict[str, Any]:
+        with self._connect() as pg:
+            pg.execute(_PG_SCHEMA)
+            pg.execute(
+                "UPDATE schedule_tickets SET status='SUPERSEDED' "
+                "WHERE student_id=%s AND term=%s AND status='PENDING'",
+                (prop["student_id"], prop["term"]),
+            )
+            row = pg.execute(
+                "INSERT INTO schedule_tickets "
+                "(student_id, advisor_id, term, courses_json, credit_hours, priority, danger_level, reasons_json) "
+                "VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s::jsonb) "
+                "RETURNING id, student_id, advisor_id, term, courses_json, credit_hours, priority, "
+                "danger_level, reasons_json, status, created_at",
+                (
+                    prop["student_id"], prop["advisor_id"], prop["term"],
+                    json.dumps(prop["courses"]), prop["credit_hours"],
+                    prop["priority"], prop["danger_level"], json.dumps(prop["reasons"]),
+                ),
+            ).fetchone()
+            return {
+                "id": row["id"],
+                "student_id": row["student_id"],
+                "advisor_id": row["advisor_id"],
+                "term": row["term"],
+                "courses": row["courses_json"],
+                "credit_hours": row["credit_hours"],
+                "priority": row["priority"],
+                "danger_level": row["danger_level"],
+                "reasons": row["reasons_json"],
+                "status": row["status"],
+                "created_at": str(row["created_at"]),
+            }
 
 
-def default_store() -> "TicketStore":
-    """Ticket store wired to the right registration target (Postgres when configured, else local table)."""
-    import os
+def default_store():
+    """Return PostgreSQL ticket store when connected to the portal DB, else local SQLite store."""
     dsn = os.environ.get("EDUBOT_DATABASE_URL", "")
-    return TicketStore(writer=PgRegistrationWriter(dsn) if dsn else None)
+    return PgTicketStore(dsn) if dsn else TicketStore()
 
 
 def _now() -> str:
@@ -162,7 +198,7 @@ class TicketStore:
             if errors:
                 raise ValueError("Cannot approve, data changed: " + "; ".join(e["msg"] for e in errors))
             offering_ids = {x["code"]: offering_lookup(x["code"], t["term"]) for x in t["courses"]}
-            self.writer.write(c, t, offering_ids)          # same transaction: all-or-nothing
+            self.writer.write(c, t, offering_ids)
             c.execute("UPDATE tickets SET status='APPROVED',decided_at=?,decided_by=?,decision_note=? WHERE id=?",
                       (_now(), advisor_id, note, ticket_id))
             return self.get(ticket_id, _conn=c)

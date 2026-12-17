@@ -38,11 +38,3 @@ def verify(token: str | None) -> dict[str, Any] | None:
     if isinstance(role, list):
         role = role[0] if role else None
     return {"id": str(claims["sub"]), "role": role}
-
-
-def token_from_request(request) -> str | None:
-    """Gradio request -> token from ?token=… (set by the portal iframe)."""
-    try:
-        return request.query_params.get("token")
-    except Exception:
-        return None

@@ -145,13 +145,22 @@ class StudentTools:
 
     def get_current_marks(self) -> list[dict[str, Any]]:
         """
-        Return current-term course marks (7th-week + 12th-week so far).
+        Return current-term course marks with explicit /30, /20, and /50 scales.
 
         Returns a list of dicts: code, title, credit_hours, attempt,
-        seventh_week, twelfth_week, marks_so_far, instructor_feedback.
+        seventh_week, seventh_week_out_of_30, twelfth_week, twelfth_week_out_of_20,
+        marks_so_far, instructor_feedback.
         """
         self._check()
-        return self._rec()["current_courses"]
+        out: list[dict[str, Any]] = []
+        for item in self._rec()["current_courses"]:
+            c = dict(item)
+            if "seventh_week" in c:
+                c["seventh_week_out_of_30"] = f"{c['seventh_week']:g}/30"
+            if "twelfth_week" in c:
+                c["twelfth_week_out_of_20"] = f"{c['twelfth_week']:g}/20"
+            out.append(c)
+        return out
 
     # ── Tool 4: calculate_gpa ─────────────────────────────────────────────────
 
@@ -179,12 +188,19 @@ class StudentTools:
 
         if scenario is None:
             return {
-                "cumulative_gpa":            str(gpa) if gpa else "N/A",
-                "cumulative_gpa_rounded":    float(gpa) if gpa else None,
-                "cumulative_points":         r["student"]["cumulative_points"],
-                "cumulative_credit_hours":   A,
-                "standing":                  r["student"]["standing"],
-                "scenario_used":             None,
+                "cumulative_gpa":         f"{float(gpa):.1f}" if gpa is not None else "N/A",
+                "cumulative_gpa_rounded": float(gpa) if gpa is not None else None,
+                "cumulative_points":      r["student"]["cumulative_points"],
+                "credits_counted_in_gpa": int(A),
+                "credits_completed":      r["student"]["credits_completed"],
+                "credits_remaining":      r["student"]["credits_remaining"],
+                "standing":               r["student"]["standing"],
+                "scenario_used":          None,
+                "note": (
+                    "credits_completed = passed credits toward the 180-credit degree; "
+                    "credits_counted_in_gpa = total credits in the GPA denominator "
+                    "(including any unresolved F grades with 0 points)."
+                ),
             }
 
         # Apply hypothetical grades
@@ -219,7 +235,7 @@ class StudentTools:
         return {
             "cumulative_gpa":           float(new_gpa),
             "cumulative_points":        float(new_P),
-            "cumulative_credit_hours":  int(new_A),
+            "credits_counted_in_gpa":   int(new_A),
             "standing":                 standing_of(new_gpa),
             "semester_gpa_projection":  float(sem_gpa),
             "breakdown":                breakdown,
@@ -468,10 +484,23 @@ class StudentTools:
         return self._rec()["graduation_plan_projection"]
 
     def find_courses_in_message(self, message: str) -> list[str]:
-        """Extract course codes mentioned by code OR by course title."""
+        """Extract course codes mentioned by code OR by course title / common shorthand."""
         import re
         found: list[str] = re.findall(r"\b([A-Z]{2,3}\d{3,})\b", message.upper())
-        msg_low = f" {re.sub(r'[^a-z0-9]+', ' ', message.lower())} "
+        msg_norm = re.sub(r"[^a-z0-9]+", " ", message.lower()).strip()
+        # Expand common academic abbreviations so 'intro to ai' matches CC511 cleanly
+        abbrevs = (
+            (r"\bintro\b", "introduction"),
+            (r"\bai\b", "artificial intelligence"),
+            (r"\bos\b", "operating systems"),
+            (r"\bdbms?\b", "database"),
+            (r"\boop\b", "object oriented programming"),
+            (r"\bdsa\b", "data structure"),
+        )
+        expanded = msg_norm
+        for pat, rep in abbrevs:
+            expanded = re.sub(pat, rep, expanded)
+        search_space = f" {msg_norm}  {expanded} "
         # Longest titles first so 'Computer Architecture' matches before shorter substrings
         for code, info in sorted(
             self._db.courses.items(),
@@ -479,7 +508,7 @@ class StudentTools:
             reverse=True,
         ):
             title_norm = re.sub(r"[^a-z0-9]+", " ", info["course_title"].lower()).strip()
-            if len(title_norm) >= 5 and f" {title_norm} " in msg_low:
+            if len(title_norm) >= 5 and f" {title_norm} " in search_space:
                 if code not in found:
                     found.append(code)
         return [c for c in dict.fromkeys(found) if c in self._db.courses]
@@ -492,12 +521,22 @@ class StudentTools:
         internal = self._rec()["_internal"]
         latest = internal["latest"].get(course_code)
         cur_codes = internal["current_codes"]
+        is_passed = course_code in internal["passed"]
+        is_cur = course_code in cur_codes
+        reg_state = (
+            "ALREADY_PASSED"
+            if is_passed
+            else "ALREADY_REGISTERED_THIS_TERM (in progress — NOT completed yet)"
+            if is_cur
+            else "NOT_REGISTERED"
+        )
         status: dict[str, Any] = {
             "course_code": course_code,
             "course_title": self._db.courses[course_code]["course_title"],
             "credit_hours": self._db.courses[course_code]["credit_hours"],
-            "already_passed": course_code in internal["passed"],
-            "currently_enrolled": course_code in cur_codes,
+            "registration_state": reg_state,
+            "already_passed": is_passed,
+            "currently_enrolled": is_cur,
             "latest_transcript_attempt": (
                 {
                     "semester": latest["semester_taken"],
@@ -546,37 +585,49 @@ class StudentTools:
         after = max(0, left - ip_credits)
         el_needed = rem["electives_still_needed"]
         required_left = rem["required_courses_not_taken"]
+        el_in_progress_codes = [
+            c["code"] for c in in_progress
+            if self._db.courses.get(c["code"], {}).get("course_type") == "Elective"
+        ]
+        el_remaining_to_pass = rem["electives_in_progress"] + el_needed
         out: dict[str, Any] = {
-            "credits_completed": s["credits_completed"],
-            "credits_remaining_now": left,
-            "courses_in_progress_this_term": [
+            "credits_completed_passed": s["credits_completed"],
+            "credits_remaining_to_pass": left,
+            "already_registered_in_progress_this_term": [
                 f"{c['code']} {c['title']} ({c['credit_hours']} cr, {c['attempt']})"
                 for c in in_progress
             ],
             "credits_in_progress": ip_credits,
             "credits_still_unscheduled_after_this_term": after,
-            "required_courses_not_taken_and_not_in_progress": required_left,
-            "electives_completed": rem["electives_completed"],
-            "electives_in_progress": rem["electives_in_progress"],
-            "electives_still_needed": el_needed,
+            "not_yet_registered_required_courses": required_left,
+            "electives_required_total": 6,
+            "electives_already_passed": rem["electives_completed"],
+            "electives_already_registered_in_progress": el_in_progress_codes,
+            "electives_remaining_to_pass": el_remaining_to_pass,
+            "extra_unregistered_electives_needed": el_needed,
             "outstanding_failed_courses": r["repeats"]["outstanding_failed_courses"],
             "cumulative_gpa": s["cumulative_gpa"],
             "gpa_requirement_met": bool(s["cumulative_gpa"]) and float(s["cumulative_gpa"]) >= 2.0,
             "graduation_plan_terms": r["graduation_plan_projection"]["terms"],
             "notes": [
-                "max_credit_hours is only an upper LIMIT on registration, never the amount the student needs.",
+                "Courses in already_registered_in_progress_this_term are CURRENTLY REGISTERED (not completed yet and must NOT be re-added).",
+                "max_credit_hours is only an upper LIMIT on registration, never the amount you need.",
             ],
         }
         if el_needed > 0:
             out["electives_eligible"] = rem["electives_eligible_after_this_term"]
+        elif rem["electives_in_progress"] > 0:
+            out["notes"].append(
+                f"{rem['electives_completed']} of 6 electives are passed; the other {rem['electives_in_progress']} electives "
+                f"({', '.join(el_in_progress_codes)}) are ALREADY REGISTERED IN PROGRESS this term — 0 extra unregistered electives need to be added."
+            )
         else:
-            out["notes"].append("All 6 electives are done: do NOT suggest or list more electives.")
+            out["notes"].append("All 6 of 6 electives are already passed (0 remaining).")
         if after == 0 and not required_left and el_needed == 0:
             out["conclusion"] = (
-                "If the student passes the course(s) in progress "
-                f"({', '.join(c['code'] for c in in_progress) or 'none'}), "
-                "all degree requirements are met and the student graduates at the end of this term "
-                "(also needs cumulative GPA >= 2.0)."
+                f"You already passed {s['credits_completed']}/180 credits; only your in-progress courses "
+                f"({', '.join(c['code'] for c in in_progress) or 'none'}) remain to pass to graduate this term "
+                "(no unregistered courses remain to add)."
             )
         return out
 
@@ -601,11 +652,33 @@ class StudentTools:
     # ── Tool 15: get_semester_history ─────────────────────────────────────────
 
     def get_semester_history(self) -> list[dict[str, Any]]:
-        """Return per-semester GPA history with cumulative totals."""
+        """Return per-semester GPA history with cumulative totals (disambiguating GPA denominator credits)."""
         self._check()
-        return self._rec()["semester_history"]
+        out = []
+        for row in self._rec()["semester_history"]:
+            item = dict(row)
+            if "cumulative_credit_hours" in item:
+                item["gpa_counted_credits"] = item.pop("cumulative_credit_hours")
+            out.append(item)
+        return out
 
     # ── Convenience: build system message for this student ───────────────────
+
+    PIXIE_SYSTEM_PROMPT = (
+        "You are Pixie, the AI academic advisor of the Computer Engineering Department, "
+        "College of Engineering & Technology, Arab Academy for Science, Technology & Maritime Transport (AASTMT).\n"
+        "You are answering the logged-in student directly in second person ('you', 'your') — "
+        "NEVER refer to 'the student' in third person or write 'we need to calculate'.\n"
+        "Base every answer strictly on the student's live database values (STUDENT RECORD and LIVE DATABASE FACTS) "
+        "and the university regulations/catalog passages in RETRIEVED CONTEXT. Never invent grades, marks, courses, or sample schedules.\n"
+        "Strictly distinguish three course states: (1) ALREADY PASSED (completed in a prior term), "
+        "(2) ALREADY REGISTERED THIS TERM / IN PROGRESS (currently enrolled, NOT completed yet — do NOT call them completed and do NOT add them again), "
+        "and (3) NOT YET REGISTERED (unregistered courses still needed).\n"
+        "Keep answers concise, direct, and easy to understand (1–3 short sentences or brief bullets for lists). "
+        "State exact numbers directly; show brief calculation steps ONLY when asked how a value is calculated, "
+        "what final-exam score is needed, or for a GPA projection.\n"
+        "Keep `credits_completed` (passed credits out of 180) distinct from `credits_counted_in_gpa` (GPA denominator)."
+    )
 
     def build_system_message(
         self,
@@ -613,7 +686,7 @@ class StudentTools:
         include_sections: set[str] | None = None,
     ) -> str:
         """
-        Build the full system prompt + student record JSON.
+        Build the Pixie system prompt + sliced student record JSON.
 
         Parameters
         ----------
@@ -627,19 +700,42 @@ class StudentTools:
         self._check()
         import json
         rec = self._db.public(self._rec())
-        st = rec.get("student", {})
+        st = dict(rec.get("student", {}))
+        rec["student"] = st
         if "cumulative_credit_hours" in st:
             # Counts every attempt (including failed ones) for GPA only; it is NOT
             # credits completed and misleads small models, so rename it.
-            st["credit_hours_counted_in_gpa_only"] = st.pop("cumulative_credit_hours")
-        rem = rec.get("remaining", {})
-        if rem.get("electives_still_needed", 0) == 0:
+            st["credits_counted_in_gpa"] = st.pop("cumulative_credit_hours")
+        if "semester_history" in rec:
+            hist = []
+            for h in rec["semester_history"]:
+                hh = dict(h)
+                if "cumulative_credit_hours" in hh:
+                    hh["gpa_counted_credits"] = hh.pop("cumulative_credit_hours")
+                hist.append(hh)
+            rec["semester_history"] = hist
+        if "current_courses" in rec:
+            formatted_cur = []
+            for item in rec["current_courses"]:
+                c = dict(item)
+                if "seventh_week" in c:
+                    c["seventh_week"] = f"{c['seventh_week']:g}/30"
+                if "twelfth_week" in c:
+                    c["twelfth_week"] = f"{c['twelfth_week']:g}/20"
+                formatted_cur.append(c)
+            rec["current_courses"] = formatted_cur
+        rem = dict(rec.get("remaining", {}))
+        rec["remaining"] = rem
+        if "electives_still_needed" in rem:
+            el_need = rem.pop("electives_still_needed")
+            rem["electives_remaining_to_pass"] = rem.get("electives_in_progress", 0) + el_need
+            rem["extra_unregistered_electives_needed"] = el_need
+        if rem.get("extra_unregistered_electives_needed", 0) == 0:
             rem["electives_eligible_after_this_term"] = []
-        if strip_email:
-            if "student" in rec and "university_email" in rec["student"]:
-                del rec["student"]["university_email"]
+        if strip_email and "university_email" in st:
+            del st["university_email"]
         if include_sections is not None:
             rec = {k: v for k, v in rec.items() if k in include_sections}
-        return SYSTEM_PROMPT + "\n\nSTUDENT RECORD (JSON):\n" + json.dumps(
+        return self.PIXIE_SYSTEM_PROMPT + "\n\nSTUDENT RECORD (JSON):\n" + json.dumps(
             rec, ensure_ascii=False, separators=(",", ":"), default=str
         )

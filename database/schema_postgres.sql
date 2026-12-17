@@ -8,6 +8,7 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- Clean existing schema if re-running
+DROP TABLE IF EXISTS schedule_tickets CASCADE;
 DROP TABLE IF EXISTS advising_messages CASCADE;
 DROP TABLE IF EXISTS advising_tickets CASCADE;
 DROP TABLE IF EXISTS audit_logs CASCADE;
@@ -409,6 +410,29 @@ CREATE INDEX idx_tickets_student ON advising_tickets(student_id);
 CREATE INDEX idx_tickets_intent ON advising_tickets(intent_category);
 CREATE INDEX idx_messages_ticket ON advising_messages(ticket_id);
 CREATE INDEX idx_audit_table_record ON audit_logs(table_name, record_id);
+
+-- ----------------------------------------------------------------------------
+-- 17b. Advisor Schedule Approval Tickets: SCHEDULE_TICKETS
+-- ----------------------------------------------------------------------------
+CREATE TABLE schedule_tickets (
+    id SERIAL PRIMARY KEY,
+    student_id VARCHAR(20) NOT NULL REFERENCES students(student_id) ON DELETE CASCADE,
+    advisor_id VARCHAR(20) NOT NULL REFERENCES advisors(advisor_id) ON DELETE RESTRICT,
+    term VARCHAR(40) NOT NULL,
+    courses_json JSONB NOT NULL,
+    credit_hours INT NOT NULL,
+    priority VARCHAR(10) NOT NULL,
+    danger_level VARCHAR(20) NOT NULL,
+    reasons_json JSONB NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decided_by VARCHAR(20),
+    decision_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX idx_schedule_tickets_advisor ON schedule_tickets(advisor_id, status);
+CREATE INDEX idx_schedule_tickets_student ON schedule_tickets(student_id, term, status);
 
 -- ----------------------------------------------------------------------------
 -- 19. Database Triggers & Stored Procedures

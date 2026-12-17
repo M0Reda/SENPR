@@ -1,19 +1,35 @@
 import { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import authService from '../services/authService';
 import Courses from './Courses';
 import Instructors from './Instructors';
 import Students from './Students';
+import ScheduleTicketsPanel from '../components/ScheduleTicketsPanel';
 
 const AdminDashboard = () => {
-  // 'home' | 'courses' | 'instructors' | 'students'
-  const [activeService, setActiveService] = useState('home');
+  const location = useLocation();
+  // 'home' | 'courses' | 'instructors' | 'students' | 'tickets'
+  const [activeService, setActiveService] = useState(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'tickets' ? 'tickets' : 'home'
+  );
   const user = authService.getUser();
 
   useEffect(() => {
     const goHome = () => setActiveService('home');
+    const openTickets = () => setActiveService('tickets');
     window.addEventListener('portal-go-home', goHome);
-    return () => window.removeEventListener('portal-go-home', goHome);
+    window.addEventListener('portal-open-tickets', openTickets);
+    return () => {
+      window.removeEventListener('portal-go-home', goHome);
+      window.removeEventListener('portal-open-tickets', openTickets);
+    };
   }, []);
+
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('tab') === 'tickets') {
+      setActiveService('tickets');
+    }
+  }, [location.search]);
 
   return (
     <div className="student-portal-shell">
@@ -70,6 +86,18 @@ const AdminDashboard = () => {
           </svg>
           <span>Students Directory</span>
         </button>
+
+        <button
+          type="button"
+          className={`portal-sidebar-btn ${activeService === 'tickets' ? 'active' : ''}`}
+          onClick={() => setActiveService('tickets')}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span>Schedule Tickets</span>
+        </button>
       </aside>
 
       {/* MAIN CONTENT */}
@@ -116,6 +144,17 @@ const AdminDashboard = () => {
                 <h2>Students Directory</h2>
                 <p>Browse all 1,000 students, register new accounts, and enroll students in courses.</p>
               </button>
+
+              <button type="button" className="service-big-card" onClick={() => setActiveService('tickets')}>
+                <div className="service-big-icon">
+                  <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M9 11l3 3L22 4" />
+                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                  </svg>
+                </div>
+                <h2>Schedule Tickets</h2>
+                <p>Review and approve Pixie schedule proposals submitted by students.</p>
+              </button>
             </div>
           </div>
         )}
@@ -123,6 +162,7 @@ const AdminDashboard = () => {
         {activeService === 'courses' && <Courses />}
         {activeService === 'instructors' && <Instructors />}
         {activeService === 'students' && <Students />}
+        {activeService === 'tickets' && <ScheduleTicketsPanel />}
       </main>
     </div>
   );

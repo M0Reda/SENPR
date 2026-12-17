@@ -1,9 +1,10 @@
 name: edubot-portal
 
 # One compose file for the whole system:
-#   postgres -> db-seed -> backend (ASP.NET) -> frontend (React)       the portal
-#   ollama -> chatbot (Gradio) + advisor-app (Gradio)                   the AI advisor
-# The chatbot reads the SAME Postgres the backend writes to, and trusts the backend's JWT.
+#   postgres -> db-seed -> backend (ASP.NET) + frontend (React)     the portal + advisor tickets
+#   ollama -> ollama-init -> pixie (Pixie AI Advisor API)           the AI advisor
+# Pixie reads the SAME Postgres the backend writes to, writes schedule tickets into
+# Postgres `schedule_tickets`, and trusts the backend's JWT.
 #
 #   cp .env.example .env     (set JWT_SECRET + passwords)
 #   docker compose up -d --build
@@ -58,8 +59,8 @@ services:
   # ── One-shot seed: loads the dataset into an EMPTY database, never overwrites ──
   db-seed:
     build: *edubot-build
-    image: edubot-chatbot:latest
-    container_name: edubot-db-seed
+    image: pixie-chatbot:latest
+    container_name: pixie-db-seed
     restart: "no"
     command: ["python", "/app/database/seed_from_csv.py"]
     environment:
@@ -73,7 +74,7 @@ services:
         condition: service_healthy
     networks: [edubot-network]
 
-  # ── Backend API (ASP.NET Core) ──────────────────────────────────────────
+  # ── Backend API (ASP.NET Core -- includes /api/tickets for Advisor approvals) ──
   backend:
     build:
       context: ./CourseManagementApi
@@ -89,25 +90,22 @@ services:
       - "${BACKEND_PORT:-5249}:8080"
     depends_on:
       db-seed:
-        condition: service_completed_successfully   # users must exist before password hashes are fixed up
+        condition: service_completed_successfully
     networks: [edubot-network]
 
-  # ── Frontend (React, served by nginx) ───────────────────────────────────
+  # ── Frontend (React + Pixie + Advisor Tickets, served by nginx) ───────────
   frontend:
     build:
       context: ./frontend
-      args:                       # URLs the BROWSER uses (not container names)
+      args:
         VITE_API_URL: http://localhost:${BACKEND_PORT:-5249}/api
         VITE_PIXIE_URL: /pixie
-        VITE_CHATBOT_URL: http://localhost:${CHATBOT_PORT:-7860}
-        VITE_ADVISOR_URL: http://localhost:${ADVISOR_PORT:-7861}
     container_name: course-frontend
     restart: unless-stopped
     ports:
       - "${FRONTEND_PORT:-5173}:80"
     depends_on:
       - backend
-      - chatbot
     networks: [edubot-network]
 
   # ── Ollama LLM ──────────────────────────────────────────────────────────
@@ -155,45 +153,29 @@ services:
         condition: service_healthy
     networks: [edubot-network]
 
-  # ── Chatbot for students (Gradio) ───────────────────────────────────────
-  chatbot:
+  # ── Pixie AI Academic Advisor API (no standalone UI) ────────────────────
+  pixie:
     build: *edubot-build
-    image: edubot-chatbot:latest
-    container_name: edubot-app
+    image: pixie-chatbot:latest
+    container_name: pixie-app
     restart: unless-stopped
     environment: *chatbot-env
-    ports:
-      - "${CHATBOT_PORT:-7860}:7860"
+    expose:
+      - "7860"
     volumes: *chatbot-volumes
     depends_on:
       db-seed:
         condition: service_completed_successfully
       ollama:
         condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:7860/api/health"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 60s
-    networks: [edubot-network]
-
-  # ── Advisor ticket inbox (Gradio) -- approves chatbot schedule proposals ──
-  advisor-app:
-    build: *edubot-build
-    image: edubot-chatbot:latest
-    container_name: edubot-advisor
-    restart: unless-stopped
-    command: ["python", "src/advisor_app.py"]
-    environment:
-      <<: *chatbot-env
-      GRADIO_SERVER_PORT: "7861"
-    ports:
-      - "${ADVISOR_PORT:-7861}:7861"
-    volumes: *chatbot-volumes
-    depends_on:
-      db-seed:
-        condition: service_completed_successfully
     networks: [edubot-network]
 
   # ── Optional Keycloak (not used by the current JWT login): --profile keycloak ──

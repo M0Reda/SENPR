@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import api from '../services/api';
 import Students from './Students';
+import ScheduleTicketsPanel from '../components/ScheduleTicketsPanel';
 
 const computeLetterGrade = (total, finalExam) => {
   if (total === null || total === undefined) return null;
@@ -30,8 +32,11 @@ const gradeBadgeStyle = (grade) => {
 };
 
 const InstructorDashboard = () => {
-  // 'home' | 'courses' | 'rosters' | 'students'
-  const [activeService, setActiveService] = useState('home');
+  const location = useLocation();
+  // 'home' | 'courses' | 'rosters' | 'students' | 'tickets'
+  const [activeService, setActiveService] = useState(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'tickets' ? 'tickets' : 'home'
+  );
   const [instructor, setInstructor] = useState(null);
   const [courses, setCourses] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
@@ -54,9 +59,20 @@ const InstructorDashboard = () => {
 
   useEffect(() => {
     const goHome = () => setActiveService('home');
+    const openTickets = () => setActiveService('tickets');
     window.addEventListener('portal-go-home', goHome);
-    return () => window.removeEventListener('portal-go-home', goHome);
+    window.addEventListener('portal-open-tickets', openTickets);
+    return () => {
+      window.removeEventListener('portal-go-home', goHome);
+      window.removeEventListener('portal-open-tickets', openTickets);
+    };
   }, []);
+
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('tab') === 'tickets') {
+      setActiveService('tickets');
+    }
+  }, [location.search]);
 
   const fetchData = async () => {
     try {
@@ -214,6 +230,20 @@ const InstructorDashboard = () => {
           </svg>
           <span>Students Directory</span>
         </button>
+
+        {instructor.role === 'Advisor' && (
+          <button
+            type="button"
+            className={`portal-sidebar-btn ${activeService === 'tickets' ? 'active' : ''}`}
+            onClick={() => setActiveService('tickets')}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M9 11l3 3L22 4" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+            <span>Schedule Tickets</span>
+          </button>
+        )}
       </aside>
 
       {/* MAIN CONTENT */}
@@ -263,6 +293,23 @@ const InstructorDashboard = () => {
                 <h2>Students Directory</h2>
                 <p>Search all students, check GPA, credits, academic standings, and advisor assignments.</p>
               </button>
+
+              {instructor.role === 'Advisor' && (
+                <button
+                  type="button"
+                  className="service-big-card"
+                  onClick={() => setActiveService('tickets')}
+                >
+                  <div className="service-big-icon">
+                    <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
+                      <path d="M9 11l3 3L22 4" />
+                      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                    </svg>
+                  </div>
+                  <h2>Schedule Tickets</h2>
+                  <p>Review Pixie schedule proposals sorted by priority and risk level, and approve registrations.</p>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -441,6 +488,11 @@ const InstructorDashboard = () => {
 
         {/* 4. STUDENTS DIRECTORY */}
         {activeService === 'students' && <Students />}
+
+        {/* 5. ADVISOR SCHEDULE TICKETS */}
+        {activeService === 'tickets' && instructor.role === 'Advisor' && (
+          <ScheduleTicketsPanel />
+        )}
       </main>
 
       {/* Edit Marks Modal */}

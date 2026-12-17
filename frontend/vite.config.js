@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     port: 5173,
     host: '0.0.0.0',
-    // `npm run dev`: forward Pixie calls to the local EduBot (same as nginx in docker)
+    // `npm run dev`: forward Pixie calls to local EduBot API (same as nginx in docker)
     proxy: {
       '/pixie': {
         target: process.env.PIXIE_TARGET || 'http://127.0.0.1:7860',
