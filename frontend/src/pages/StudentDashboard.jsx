@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../services/api';
+import pixieService from '../services/pixieService';
 
 const formatSemesterHeading = (termSeason, academicYear) => {
   const season = termSeason || 'Term';
@@ -70,6 +71,7 @@ const StudentDashboard = () => {
   // Floating Pixi chatbot state
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
   const [messages, setMessages] = useState([
     {
       sender: 'bot',
@@ -363,7 +365,8 @@ const StudentDashboard = () => {
     setGpaRows((prev) => prev.map((r) => (r.id === id ? { ...r, grade } : r)));
   };
 
-  // EDUchat bot reply generator
+  // Pixie is powered by EduBot (backend LLM advisor). This local generator is only
+  // a fallback when the EduBot service cannot be reached.
   const buildBotReply = (question) => {
     const q = question.toLowerCase();
     if (!student) return 'Your student profile is still loading. Please try again in a moment.';
@@ -403,16 +406,20 @@ const StudentDashboard = () => {
     return `I can help with your academic record, ${student.fullName}!\nTry asking about:\n• Your GPA & academic standing\n• Credits completed (${student.totalCreditsCompleted}/180)\n• Weekly class schedule\n• Current Fall 2026/2027 marks\n• Failed courses or your advisor`;
   };
 
-  const sendMessage = (text) => {
+  const sendMessage = async (text) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
-    const reply = buildBotReply(trimmed);
-    setMessages((prev) => [
-      ...prev,
-      { sender: 'user', text: trimmed },
-      { sender: 'bot', text: reply }
-    ]);
+    if (!trimmed || chatBusy) return;
     setChatInput('');
+    setChatBusy(true);
+    setMessages((prev) => [...prev, { sender: 'user', text: trimmed }, { sender: 'bot', text: 'Pixie is thinking…', pending: true }]);
+    let reply;
+    try {
+      reply = await pixieService.ask(trimmed);
+    } catch (err) {
+      reply = `${err.message}\n\n(Offline answer)\n${buildBotReply(trimmed)}`;
+    }
+    setMessages((prev) => [...prev.filter((m) => !m.pending), { sender: 'bot', text: reply }]);
+    setChatBusy(false);
   };
 
   const handleChatSubmit = (e) => {
@@ -1405,7 +1412,7 @@ const StudentDashboard = () => {
 
           <div className="educhat-messages">
             {messages.map((msg, idx) => (
-              <div key={idx} className={`educhat-bubble ${msg.sender}`}>
+              <div key={idx} className={`educhat-bubble ${msg.sender}`} style={{ whiteSpace: 'pre-wrap' }}>
                 {msg.text}
               </div>
             ))}
@@ -1439,8 +1446,8 @@ const StudentDashboard = () => {
               onChange={(e) => setChatInput(e.target.value)}
               style={{ padding: '0.55rem 0.8rem', fontSize: '0.92rem' }}
             />
-            <button type="submit" className="btn btn-primary" style={{ padding: '0.55rem 1.1rem' }}>
-              Send
+            <button type="submit" className="btn btn-primary" style={{ padding: '0.55rem 1.1rem' }} disabled={chatBusy}>
+              {chatBusy ? '…' : 'Send'}
             </button>
           </form>
         </div>

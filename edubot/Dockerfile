@@ -52,7 +52,7 @@ EXPOSE 7860
 
 # Health check to ensure the Gradio server is responding
 HEALTHCHECK --interval=20s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:7860/ || exit 1
+    CMD curl -f http://localhost:7860/api/health || exit 1
 
 # Start the EduBot Gradio application
 CMD ["python", "src/app.py"]

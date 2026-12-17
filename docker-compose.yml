@@ -24,6 +24,7 @@ x-chatbot-env: &chatbot-env
   OLLAMA_HOST: http://ollama:11434
   OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
   GRADIO_SERVER_NAME: 0.0.0.0
+  EDUBOT_CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-5173}
   PYTHONUNBUFFERED: "1"
 
 x-chatbot-volumes: &chatbot-volumes
@@ -97,6 +98,7 @@ services:
       context: ./frontend
       args:                       # URLs the BROWSER uses (not container names)
         VITE_API_URL: http://localhost:${BACKEND_PORT:-5249}/api
+        VITE_PIXIE_URL: /pixie
         VITE_CHATBOT_URL: http://localhost:${CHATBOT_PORT:-7860}
         VITE_ADVISOR_URL: http://localhost:${ADVISOR_PORT:-7861}
     container_name: course-frontend
@@ -105,6 +107,7 @@ services:
       - "${FRONTEND_PORT:-5173}:80"
     depends_on:
       - backend
+      - chatbot
     networks: [edubot-network]
 
   # ── Ollama LLM ──────────────────────────────────────────────────────────
@@ -167,8 +170,12 @@ services:
         condition: service_completed_successfully
       ollama:
         condition: service_healthy
-      ollama-init:
-        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:7860/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
     networks: [edubot-network]
 
   # ── Advisor ticket inbox (Gradio) -- approves chatbot schedule proposals ──

@@ -6,16 +6,16 @@ const CHATBOT_URL = import.meta.env.VITE_CHATBOT_URL || 'http://localhost:7860';
 const ADVISOR_URL = import.meta.env.VITE_ADVISOR_URL || 'http://localhost:7861';
 
 /**
- * Floating assistant: students get the EduBot chatbot, advisors get the
- * schedule-ticket inbox. The logged-in JWT is passed to the Gradio app, which
- * verifies it with the shared secret -- identity never comes from user input.
+ * Floating advisor inbox: advisors get the schedule-ticket inbox (students use
+ * Pixie on their dashboard, which is powered by EduBot). The logged-in JWT is
+ * passed to the Gradio app, which verifies it -- identity never comes from user input.
  */
 export default function AssistantWidget() {
   const [open, setOpen] = useState(false);
   if (!authService.isAuthenticated()) return null;
 
   const user = authService.getUser();
-  const isStudent = user?.role === 'Student';
+  const isStudent = false; // students use Pixie (StudentDashboard)
   const isAdvisor = user?.role === 'Advisor';
   if (!isStudent && !isAdvisor) return null;
 

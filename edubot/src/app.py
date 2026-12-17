@@ -13,6 +13,7 @@ Then open http://localhost:7860 in your browser.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -406,23 +407,68 @@ def build_app() -> gr.Blocks:
     return app
 
 
+def build_server():
+    """FastAPI app: JSON chat API for the portal's Pixie widget + the Gradio UI at /."""
+    from fastapi import FastAPI, Header, HTTPException
+    from fastapi.middleware.cors import CORSMiddleware
+    from pydantic import BaseModel, Field
+
+    from auth_jwt import verify
+
+    api = FastAPI(title="EduBot / Pixie API")
+    origins = [o.strip() for o in os.environ.get("EDUBOT_CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
+    api.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+                       allow_headers=["Authorization", "Content-Type"])
+
+    class ChatIn(BaseModel):
+        message: str = Field(min_length=1, max_length=2000)
+
+    def _student(authorization: str | None) -> str:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        who = verify(token)
+        if not who:
+            raise HTTPException(401, "Invalid or expired session. Please log in again.")
+        if who["role"] != "Student":
+            raise HTTPException(403, "Pixie is available to students only.")
+        return who["id"]
+
+    @api.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    @api.post("/api/chat")
+    def chat(body: ChatIn, authorization: str | None = Header(default=None)):
+        sid = _student(authorization)
+        try:
+            bot = _get_bot(sid)
+        except ValueError:
+            raise HTTPException(404, "Your student record was not found.")
+        try:
+            return {"reply": bot.chat(body.message)}
+        except Exception as e:  # LLM down, etc.
+            raise HTTPException(503, f"Pixie is temporarily unavailable: {e}")
+
+    @api.post("/api/chat/clear")
+    def clear(authorization: str | None = Header(default=None)):
+        sid = _student(authorization)
+        if sid in _active_bots:
+            _active_bots[sid].clear_history()
+        return {"status": "cleared"}
+
+    return gr.mount_gradio_app(api, build_app(), path="/", css=CSS, js=SMART_SCROLL_JS)
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     import os
+    import threading
+
+    import uvicorn
+
+    from bot import warmup
     server_name = os.environ.get("GRADIO_SERVER_NAME", "0.0.0.0")
     server_port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
-    print("\nStarting EduBot UI ...")
-    print(f"Open http://localhost:{server_port} in your browser.\n")
-    import threading
-    from bot import warmup
+    print(f"\nStarting EduBot (UI + /api/chat) on http://localhost:{server_port}\n")
     threading.Thread(target=warmup, daemon=True, name="edubot-warmup").start()
-    app = build_app()
-    app.launch(
-        server_name=server_name,
-        server_port=server_port,
-        share=False,
-        show_error=True,
-        css=CSS,
-        js=SMART_SCROLL_JS,
-    )
+    uvicorn.run(build_server(), host=server_name, port=server_port)
