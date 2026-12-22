@@ -86,6 +86,8 @@ services:
       JwtSettings__SecretKey: ${JWT_SECRET:-CourseManagementApi-Super-Secret-Key-Min-32-Chars-Long!!}
       JwtSettings__Issuer: ${JWT_ISSUER:-CourseManagementApi}
       JwtSettings__Audience: ${JWT_AUDIENCE:-CourseManagementApiClients}
+      Cors__AllowedOrigins__0: http://localhost:${FRONTEND_PORT:-5173}
+      Cors__AllowedOrigins__1: http://127.0.0.1:${FRONTEND_PORT:-5173}
     ports:
       - "${BACKEND_PORT:-5249}:8080"
     depends_on:

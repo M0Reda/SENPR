@@ -33,9 +33,9 @@ const Home = () => {
                     <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Courses</h3>
                     <p style={{ color: 'var(--text-muted)' }}>Create and manage the university course catalog.</p>
                   </Link>
-                  <Link to="/instructors" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
-                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Instructors</h3>
-                    <p style={{ color: 'var(--text-muted)' }}>Manage faculty members and assignments.</p>
+                  <Link to="/professors" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
+                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Professors &amp; Advisors</h3>
+                    <p style={{ color: 'var(--text-muted)' }}>Manage professors, academic advisors, and office locations.</p>
                   </Link>
                   <Link to="/students" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
                     <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Students</h3>
@@ -44,11 +44,24 @@ const Home = () => {
                 </>
               )}
               
-              {['Instructor', 'Professor', 'Advisor'].includes(user?.role) && (
+              {user?.role === 'Advisor' && (
                 <>
-                  <Link to="/instructor-dashboard" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
-                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>My Dashboard</h3>
-                    <p style={{ color: 'var(--text-muted)' }}>View your assigned courses and profile.</p>
+                  <Link to="/advisor-dashboard" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
+                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Advisor Portal</h3>
+                    <p style={{ color: 'var(--text-muted)' }}>Review schedule tickets, advising requests, advisees, and student holds.</p>
+                  </Link>
+                  <Link to="/students" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
+                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Students</h3>
+                    <p style={{ color: 'var(--text-muted)' }}>View student records and academic standings.</p>
+                  </Link>
+                </>
+              )}
+
+              {['Instructor', 'Professor'].includes(user?.role) && (
+                <>
+                  <Link to="/professor-dashboard" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
+                    <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>Professor Portal</h3>
+                    <p style={{ color: 'var(--text-muted)' }}>View your assigned courses, rosters, and grades.</p>
                   </Link>
                   <Link to="/courses" className="card" style={{ textDecoration: 'none', color: 'inherit' }}>
                     <h3 style={{ color: 'var(--primary)', marginBottom: '0.5rem' }}>My Courses</h3>

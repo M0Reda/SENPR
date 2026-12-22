@@ -1,12 +1,41 @@
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+
+# Frontend / Node
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+
+# Python / EduBot / Ollama
 ollama_models/
-.env
 __pycache__/
 *.pyc
 .pytest_cache/
-node_modules/
-dist/
-bin/
-obj/
 edubot/data/
 edubot/logs/*.jsonl
 edubot/logs/*.log
+
+# Local secrets (DB password, JWT key)
+appsettings.Local.json
+
+# Local databases, large SQL seed dumps & env files
+database/seed_postgres.sql
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

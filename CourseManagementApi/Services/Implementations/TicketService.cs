@@ -11,6 +11,7 @@ public class TicketService : ITicketService
 {
     private readonly EduBotDb _db;
     private readonly ICurrentUserService _currentUser;
+    private readonly INotificationService _notifications;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -25,10 +26,11 @@ public class TicketService : ITicketService
         ["LOW"] = 3
     };
 
-    public TicketService(EduBotDb db, ICurrentUserService currentUser)
+    public TicketService(EduBotDb db, ICurrentUserService currentUser, INotificationService notifications)
     {
         _db = db;
         _currentUser = currentUser;
+        _notifications = notifications;
     }
 
     private const string SelectSql = @"
@@ -215,6 +217,13 @@ public class TicketService : ITicketService
                 await upd.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            var courseList = string.Join(", ", ticket.Courses.Select(c => c.Code));
+            var approveDetail = string.IsNullOrWhiteSpace(note) ? "" : $" Note: {note.Trim()}";
+            await _notifications.NotifyAsync(conn, tx, ticket.StudentId,
+                "Schedule ticket approved",
+                $"Ticket #{ticketId} ({ticket.Term}) approved — registered for {courseList} ({ticket.CreditHours} cr).{approveDetail}",
+                "Advising", cancellationToken);
+
             await tx.CommitAsync(cancellationToken);
         }
         catch
@@ -235,8 +244,10 @@ public class TicketService : ITicketService
         try
         {
             string? advisorId = null;
+            string? studentId = null;
+            string? term = null;
             string? status = null;
-            await using (var getCmd = new NpgsqlCommand("SELECT advisor_id, status FROM schedule_tickets WHERE id = @id FOR UPDATE;", conn, tx))
+            await using (var getCmd = new NpgsqlCommand("SELECT advisor_id, status, student_id, term FROM schedule_tickets WHERE id = @id FOR UPDATE;", conn, tx))
             {
                 getCmd.Parameters.AddWithValue("id", ticketId);
                 await using var r = await getCmd.ExecuteReaderAsync(cancellationToken);
@@ -244,6 +255,8 @@ public class TicketService : ITicketService
                 {
                     advisorId = r.GetString(0);
                     status = r.GetString(1);
+                    studentId = r.GetString(2);
+                    term = r.GetString(3);
                 }
             }
 
@@ -268,6 +281,15 @@ public class TicketService : ITicketService
                 await upd.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            if (studentId != null)
+            {
+                var rejectDetail = string.IsNullOrWhiteSpace(note) ? "" : $" Note: {note.Trim()}";
+                await _notifications.NotifyAsync(conn, tx, studentId,
+                    "Schedule ticket declined",
+                    $"Ticket #{ticketId} ({term}) was declined by your advisor.{rejectDetail}",
+                    "Advising", cancellationToken);
+            }
+
             await tx.CommitAsync(cancellationToken);
         }
         catch
@@ -285,9 +307,9 @@ public class TicketService : ITicketService
 
         // Resolve or create offerings in target term and enroll atomically
         string defaultProf = "Admin", defaultInst = "Admin";
-        await using (var pCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text = 'Professor' LIMIT 1;", conn, tx))
+        await using (var pCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text IN ('Professor', 'Instructor') LIMIT 1;", conn, tx))
             defaultProf = (await pCmd.ExecuteScalarAsync(ct))?.ToString() ?? "Admin";
-        await using (var iCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text = 'Instructor' LIMIT 1;", conn, tx))
+        await using (var iCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text IN ('Professor', 'Instructor') OFFSET 1 LIMIT 1;", conn, tx))
             defaultInst = (await iCmd.ExecuteScalarAsync(ct))?.ToString() ?? defaultProf;
 
         var termPrefix = ticket.Term.Replace(" ", "").Replace("/", "").Replace("-", "");

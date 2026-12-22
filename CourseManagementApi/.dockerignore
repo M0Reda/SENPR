@@ -4,3 +4,4 @@ obj/
 *.user
 Dockerfile
 README.md
+appsettings.Local.json

@@ -4,15 +4,24 @@ import authService from '../services/authService';
 import Courses from './Courses';
 import Instructors from './Instructors';
 import Students from './Students';
+import AdminUsers from './AdminUsers';
+import SecurityLog from './SecurityLog';
 import ScheduleTicketsPanel from '../components/ScheduleTicketsPanel';
+import api from '../services/api';
 
 const AdminDashboard = () => {
   const location = useLocation();
-  // 'home' | 'courses' | 'instructors' | 'students' | 'tickets'
+  // 'home' | 'courses' | 'instructors' | 'students' | 'tickets' | 'users' | 'security'
   const [activeService, setActiveService] = useState(() =>
     new URLSearchParams(window.location.search).get('tab') === 'tickets' ? 'tickets' : 'home'
   );
   const user = authService.getUser();
+  const [stats, setStats] = useState(null);
+
+  useEffect(() => {
+    if (activeService !== 'home') return;
+    api.get('/admin/stats').then((res) => setStats(res.data)).catch(() => {});
+  }, [activeService]);
 
   useEffect(() => {
     const goHome = () => setActiveService('home');
@@ -98,6 +107,29 @@ const AdminDashboard = () => {
           </svg>
           <span>Schedule Tickets</span>
         </button>
+
+        <button
+          type="button"
+          className={`portal-sidebar-btn ${activeService === 'users' ? 'active' : ''}`}
+          onClick={() => setActiveService('users')}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="3" y="11" width="18" height="11" rx="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>User Accounts</span>
+        </button>
+
+        <button
+          type="button"
+          className={`portal-sidebar-btn ${activeService === 'security' ? 'active' : ''}`}
+          onClick={() => setActiveService('security')}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Security Log</span>
+        </button>
       </aside>
 
       {/* MAIN CONTENT */}
@@ -108,6 +140,15 @@ const AdminDashboard = () => {
               <h1>Welcome, {user?.fullName || 'Administrator'}</h1>
               <p>Select an administrative service below or from the left menu.</p>
             </div>
+
+            {stats && (
+              <div className="stat-grid" style={{ marginBottom: '1.5rem' }}>
+                <div className="stat-tile"><div className="stat-value">{stats.totalUsers.toLocaleString()}</div><div className="stat-label">Total accounts</div></div>
+                <div className="stat-tile"><div className="stat-value">{stats.students.toLocaleString()}</div><div className="stat-label">Students</div></div>
+                <div className="stat-tile"><div className="stat-value">{stats.staff}</div><div className="stat-label">Staff</div></div>
+                <div className={`stat-tile ${stats.failedLoginsLast24h > 20 ? 'warn' : ''}`}><div className="stat-value">{stats.failedLoginsLast24h}</div><div className="stat-label">Failed sign-ins (24 h)</div></div>
+              </div>
+            )}
 
             <div className="services-big-grid">
               <button type="button" className="service-big-card" onClick={() => setActiveService('courses')}>
@@ -129,7 +170,7 @@ const AdminDashboard = () => {
                   </svg>
                 </div>
                 <h2>Faculty & Staff</h2>
-                <p>Manage Professors, Instructors, Advisors, departments, and office locations.</p>
+                <p>Manage Professors, Advisors, departments, and office locations.</p>
               </button>
 
               <button type="button" className="service-big-card" onClick={() => setActiveService('students')}>
@@ -155,6 +196,27 @@ const AdminDashboard = () => {
                 <h2>Schedule Tickets</h2>
                 <p>Review and approve Pixie schedule proposals submitted by students.</p>
               </button>
+
+              <button type="button" className="service-big-card" onClick={() => setActiveService('users')}>
+                <div className="service-big-icon">
+                  <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <rect x="3" y="11" width="18" height="11" rx="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </div>
+                <h2>User Accounts</h2>
+                <p>Create staff accounts, suspend or unlock users, and reset passwords.</p>
+              </button>
+
+              <button type="button" className="service-big-card" onClick={() => setActiveService('security')}>
+                <div className="service-big-icon">
+                  <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                </div>
+                <h2>Security Log</h2>
+                <p>See sign-ins, failed attempts, lockouts and account changes.</p>
+              </button>
             </div>
           </div>
         )}
@@ -163,6 +225,8 @@ const AdminDashboard = () => {
         {activeService === 'instructors' && <Instructors />}
         {activeService === 'students' && <Students />}
         {activeService === 'tickets' && <ScheduleTicketsPanel />}
+        {activeService === 'users' && <AdminUsers />}
+        {activeService === 'security' && <SecurityLog />}
       </main>
     </div>
   );

@@ -1,25 +1,18 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import authService from '../services/authService';
+import { getErrorMessage } from '../services/api';
+import PasswordStrength, { isStrongPassword } from '../components/PasswordStrength';
 
 const Register = () => {
   const [formData, setFormData] = useState({
     username: '',
     password: '',
-    role: 'Student', // Default role
     fullName: '',
     major: '',
     departmentId: ''
   });
   
-  const [passwordReqs, setPasswordReqs] = useState({
-    length: false,
-    upper: false,
-    lower: false,
-    number: false,
-    special: false
-  });
-
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
@@ -35,18 +28,6 @@ const Register = () => {
     'College of Mathematics': { id: 'D-MATH', majors: ['Applied Mathematics', 'Statistics', 'Actuarial Science'] },
     'College of Engineering': { id: 'D-ENG', majors: ['Mechanical Engineering', 'Electrical Engineering', 'Civil Engineering'] }
   };
-
-  useEffect(() => {
-    // Check password requirements on change
-    const p = formData.password;
-    setPasswordReqs({
-      length: p.length >= 6,
-      upper: /[A-Z]/.test(p),
-      lower: /[a-z]/.test(p),
-      number: /[0-9]/.test(p),
-      special: /[!@#$%^&*(),.?":{}|<>]/.test(p)
-    });
-  }, [formData.password]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -71,19 +52,21 @@ const Register = () => {
     if (!formData.username) return "University ID is required.";
     if (formData.username.length < 3) return "University ID must be at least 3 characters.";
     
-    if (!passwordReqs.length || !passwordReqs.upper || !passwordReqs.lower || !passwordReqs.number || !passwordReqs.special) {
+    if (!/^[A-Za-z0-9._-]{3,20}$/.test(formData.username)) return "University ID can only contain letters, numbers, dots, dashes and underscores (3–20).";
+
+    if (!isStrongPassword(formData.password)) {
       return "Password does not meet all requirements.";
     }
 
-    if (formData.role !== 'Admin' && !formData.fullName) {
+    if (!formData.fullName.trim()) {
       return "Full Name is required.";
     }
 
-    if (formData.role !== 'Admin' && !selectedCollege) {
+    if (!selectedCollege) {
       return "Please select a College / Faculty.";
     }
 
-    if (formData.role === 'Student' && !formData.major) {
+    if (!formData.major) {
       return "Please select a Major.";
     }
 
@@ -109,7 +92,7 @@ const Register = () => {
       setTimeout(() => navigate('/login'), 2000);
     } catch (err) {
       // Typically backend will return "Username already exists."
-      setError(err.response?.data?.message || 'Registration failed. Please try again.');
+      setError(getErrorMessage(err, 'Registration failed. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -121,26 +104,12 @@ const Register = () => {
       <div className="auth-form-side">
         <div className="auth-card" style={{ maxWidth: '500px' }}>
           <h2 style={{ color: 'var(--primary)', marginBottom: '1.5rem', textAlign: 'center', fontSize: '2rem' }}>Create Account</h2>
-          <p style={{ textAlign: 'center', color: 'var(--text-muted)', marginBottom: '2rem' }}>Join Vanguard University Portal</p>
+          <p style={{ textAlign: 'center', color: 'var(--text-muted)', marginBottom: '2rem' }}>Student sign-up for Vanguard University Portal. Staff accounts are created by the administration.</p>
           
           {error && <div style={{ color: 'var(--danger)', marginBottom: '1rem', fontWeight: '600', textAlign: 'center', background: '#fff5f5', padding: '0.8rem', borderRadius: '8px', border: '1px solid #feb2b2' }}>{error}</div>}
           {success && <div style={{ color: 'var(--secondary)', marginBottom: '1rem', fontWeight: '600', textAlign: 'center', background: '#fdfbf7', padding: '0.8rem', borderRadius: '8px', border: '1px solid #c5a365' }}>{success}</div>}
           
           <form onSubmit={handleSubmit}>
-            <div className="form-group">
-              <label>Account Type</label>
-              <select 
-                name="role" 
-                className="form-control" 
-                value={formData.role} 
-                onChange={handleChange}
-              >
-                <option value="Student">Student</option>
-                <option value="Instructor">Instructor</option>
-                <option value="Admin">Admin</option>
-              </select>
-            </div>
-
             <div className="form-group">
               <label>University ID (Username)</label>
               <input 
@@ -182,29 +151,8 @@ const Register = () => {
               </button>
             </div>
             
-            {/* Live Password Checker */}
-            <div style={{ marginBottom: '1.5rem', fontSize: '0.85rem', background: '#f8fafc', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-light)' }}>
-              <div style={{ marginBottom: '0.5rem', fontWeight: '600', color: 'var(--text-muted)' }}>Password Requirements:</div>
-              <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                <li style={{ color: passwordReqs.length ? '#38a169' : '#a0aec0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>{passwordReqs.length ? '✓' : '○'}</span> 6+ characters
-                </li>
-                <li style={{ color: passwordReqs.upper ? '#38a169' : '#a0aec0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>{passwordReqs.upper ? '✓' : '○'}</span> Uppercase letter
-                </li>
-                <li style={{ color: passwordReqs.lower ? '#38a169' : '#a0aec0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>{passwordReqs.lower ? '✓' : '○'}</span> Lowercase letter
-                </li>
-                <li style={{ color: passwordReqs.number ? '#38a169' : '#a0aec0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>{passwordReqs.number ? '✓' : '○'}</span> Number
-                </li>
-                <li style={{ color: passwordReqs.special ? '#38a169' : '#a0aec0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>{passwordReqs.special ? '✓' : '○'}</span> Special character
-                </li>
-              </ul>
-            </div>
+            <PasswordStrength password={formData.password} />
 
-            {(formData.role === 'Student' || formData.role === 'Instructor') && (
               <div className="form-group">
                 <label>Full Name</label>
                 <input 
@@ -216,9 +164,7 @@ const Register = () => {
                   placeholder="e.g. John Doe"
                 />
               </div>
-            )}
 
-            {(formData.role === 'Student' || formData.role === 'Instructor') && (
               <div className="form-group">
                 <label>College / Faculty</label>
                 <select 
@@ -232,9 +178,8 @@ const Register = () => {
                   ))}
                 </select>
               </div>
-            )}
 
-            {formData.role === 'Student' && selectedCollege && (
+            {selectedCollege && (
               <div className="form-group">
                 <label>Major</label>
                 <select 

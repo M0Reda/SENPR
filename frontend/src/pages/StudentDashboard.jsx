@@ -1,10 +1,33 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../services/api';
+import authService from '../services/authService';
 
 const formatSemesterHeading = (termSeason, academicYear) => {
   const season = termSeason || 'Term';
   const year = (academicYear || '').replace('-', '/');
   return `${season} ${year}`.trim();
+};
+
+const formatAastTermCode = (seasonOrSemId, academicYear) => {
+  const raw = `${seasonOrSemId || ''} ${academicYear || ''}`;
+  let termNum = '';
+  if (/fall|first/i.test(raw)) termNum = '1';
+  else if (/spring|second/i.test(raw)) termNum = '2';
+  else if (/summer|third/i.test(raw)) termNum = '3';
+  const yearMatch = (academicYear || seasonOrSemId || '').match(/(20\d{2})/);
+  if (!termNum || !yearMatch) return '';
+  return `${termNum}/${yearMatch[1].slice(-2)}`;
+};
+
+const formatAastSummaryHeader = (seasonOrSemId, academicYear) => {
+  const raw = `${seasonOrSemId || ''} ${academicYear || ''}`;
+  let termNum = '';
+  if (/fall|first/i.test(raw)) termNum = '1';
+  else if (/spring|second/i.test(raw)) termNum = '2';
+  else if (/summer|third/i.test(raw)) termNum = '3';
+  const yearMatch = (academicYear || seasonOrSemId || '').match(/(20\d{2})/);
+  if (!termNum || !yearMatch) return { termNum: '', year: '' };
+  return { termNum, year: yearMatch[1] };
 };
 
 const gradeBadgeStyle = (grade) => {
@@ -17,19 +40,19 @@ const gradeBadgeStyle = (grade) => {
   return { background: '#edf2f7', color: '#4a5568' };
 };
 
-// AASTMT 4.0 scale (quality points per credit hour)
+// AASTMT 4.0 scale (exact rational quality points per credit hour: 12/3 down to 3/3)
 const GRADE_POINTS = {
-  'A+': 4.0,
-  'A': 3.833,
-  'A-': 3.667,
-  'B+': 3.333,
-  'B': 3.0,
-  'B-': 2.667,
-  'C+': 2.333,
-  'C': 2.0,
-  'C-': 1.667,
-  'D+': 1.333,
-  'D': 1.0,
+  'A+': 12 / 3,
+  'A': 11.5 / 3,
+  'A-': 11 / 3,
+  'B+': 10 / 3,
+  'B': 9 / 3,
+  'B-': 8 / 3,
+  'C+': 7 / 3,
+  'C': 6 / 3,
+  'C-': 5 / 3,
+  'D+': 4 / 3,
+  'D': 3 / 3,
   'F': 0.0
 };
 
@@ -44,7 +67,7 @@ const standingFromGpa = (gpa) => {
 const DAYS_ORDER = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday'];
 
 const StudentDashboard = () => {
-  // 'home' | 'results' | 'schedule' | 'gpa' | 'guidance' | 'roadmap'
+  // 'home' | 'results' | 'transcript' | 'schedule' | 'gpa' | 'guidance' | 'roadmap'
   const [activeService, setActiveService] = useState('home');
   const [student, setStudent] = useState(null);
   const [enrollments, setEnrollments] = useState([]);
@@ -246,6 +269,281 @@ const StudentDashboard = () => {
     }));
   }, [allCourses, transcript, enrollments]);
 
+  // Official AAST "Core And Elective Course List" sheet data for Guidance Transcript PDF printing
+  const officialGuidanceSheet = useMemo(() => {
+    const prereqsByCode = new Map();
+    for (const p of prerequisites) {
+      if (!prereqsByCode.has(p.courseCode)) prereqsByCode.set(p.courseCode, []);
+      prereqsByCode.get(p.courseCode).push(p.prereqCourseCode);
+    }
+
+    const latestTranscriptByCode = new Map();
+    for (const t of transcript) {
+      if (!latestTranscriptByCode.has(t.courseCode)) {
+        latestTranscriptByCode.set(t.courseCode, t);
+      }
+    }
+
+    const inProgressByCode = new Map();
+    for (const e of enrollments) {
+      inProgressByCode.set(e.courseCode, e);
+    }
+
+    const toPrintRow = (c) => {
+      const reqs = prereqsByCode.get(c.code) || [];
+      const preqText = reqs.length > 0 ? reqs.join(' & ') : 'None';
+      const enr = inProgressByCode.get(c.code);
+      const tr = latestTranscriptByCode.get(c.code);
+
+      if (enr) {
+        return {
+          code: c.code,
+          title: c.title,
+          term: formatAastTermCode(enr.semesterId, '') || '1/26',
+          preq: preqText,
+          cr: c.creditHours,
+          gr: 'U',
+          shaded: false,
+          takenRank: 0
+        };
+      }
+      if (tr) {
+        return {
+          code: c.code,
+          title: c.title,
+          term: formatAastTermCode(tr.termSeason || tr.semesterTaken, tr.academicYear),
+          preq: preqText,
+          cr: c.creditHours,
+          gr: tr.grade || '--',
+          shaded: false,
+          takenRank: 0
+        };
+      }
+      return {
+        code: c.code,
+        title: c.title,
+        term: '',
+        preq: preqText,
+        cr: c.creditHours,
+        gr: '--',
+        shaded: c.courseType === 'Elective',
+        takenRank: 1
+      };
+    };
+
+    const byTerm = new Map();
+    for (let i = 1; i <= 10; i++) byTerm.set(String(i), []);
+    const electives = [];
+
+    for (const c of allCourses) {
+      const key = String(c.recommendedTerm || 'Elective');
+      const row = toPrintRow(c);
+      if (byTerm.has(key)) {
+        byTerm.get(key).push(row);
+      } else {
+        electives.push(row);
+      }
+    }
+
+    electives.sort((a, b) => a.takenRank - b.takenRank || a.code.localeCompare(b.code));
+    const mid = Math.ceil(electives.length / 2);
+    const electivesLeft = electives.slice(0, mid);
+    const electivesRight = electives.slice(mid);
+
+    const pairs = [
+      { leftTitle: 'SEMESTER ( 1 )', rightTitle: 'SEMESTER ( 2 )', left: byTerm.get('1') || [], right: byTerm.get('2') || [] },
+      { leftTitle: 'SEMESTER ( 3 )', rightTitle: 'SEMESTER ( 4 )', left: byTerm.get('3') || [], right: byTerm.get('4') || [] },
+      { leftTitle: 'SEMESTER ( 5 )', rightTitle: 'SEMESTER ( 6 )', left: byTerm.get('5') || [], right: byTerm.get('6') || [] },
+      { leftTitle: 'SEMESTER ( 7 )', rightTitle: 'SEMESTER ( 8 )', left: byTerm.get('7') || [], right: byTerm.get('8') || [] },
+      { leftTitle: 'SEMESTER ( 9 )', rightTitle: 'SEMESTER ( 10 )', left: byTerm.get('9') || [], right: byTerm.get('10') || [] }
+    ];
+
+    // Chronological cumulative Credits & GPA strip (most recent first, up to 9 columns like AAST sheet)
+    const chronoSemesters = [...semesterGroups].sort((a, b) => a.termOrder - b.termOrder);
+    const bestAttemptByCode = new Map();
+    const historyCols = [];
+
+    for (const sem of chronoSemesters) {
+      for (const c of sem.courses) {
+        bestAttemptByCode.set(c.courseCode, c);
+      }
+      let earnedCr = 0;
+      let gpaCr = 0;
+      let gpaPts = 0;
+      for (const attempt of bestAttemptByCode.values()) {
+        const cr = Number(attempt.creditHours) || 0;
+        const g = attempt.grade;
+        if (attempt.status === 'Passed' || (g && g !== 'F' && g !== 'W' && g !== 'U')) {
+          earnedCr += cr;
+        }
+        if (g && Object.prototype.hasOwnProperty.call(GRADE_POINTS, g) && cr > 0) {
+          gpaCr += cr;
+          gpaPts += cr * GRADE_POINTS[g];
+        }
+      }
+      const hdr = formatAastSummaryHeader(sem.termSeason, sem.academicYear);
+      historyCols.push({
+        termNum: hdr.termNum,
+        year: hdr.year,
+        credits: earnedCr.toFixed(1),
+        gpa: gpaCr > 0 ? (gpaPts / gpaCr).toFixed(1) : '0.0'
+      });
+    }
+
+    if (enrollments.length > 0) {
+      const hdr = formatAastSummaryHeader(enrollments[0].semesterId, '') || { termNum: '1', year: '2026' };
+      historyCols.push({
+        termNum: hdr.termNum || '1',
+        year: hdr.year || '2026',
+        credits: Number(student?.totalCreditsCompleted || 0).toFixed(1),
+        gpa: student?.gpa != null ? Number(student.gpa).toFixed(1) : (historyCols[historyCols.length - 1]?.gpa || '0.0')
+      });
+    }
+
+    const recentSummary = historyCols.reverse().slice(0, 9);
+    while (recentSummary.length < 9) {
+      recentSummary.push({ termNum: '', year: '', credits: '', gpa: '' });
+    }
+
+    return { pairs, electivesLeft, electivesRight, recentSummary };
+  }, [allCourses, prerequisites, transcript, enrollments, semesterGroups, student]);
+
+  const handlePrintGuidanceTranscript = () => {
+    const prevTitle = document.title;
+    const regNo = student?.universityId || student?.id || authService.getUser()?.id || 'Student';
+    document.title = `Guidance_Transcript_${regNo}`;
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+  };
+
+  // Official AAST "UNOFFICIAL TRANSCRIPT" data (chronological semester-by-semester record + cumulative totals)
+  const unofficialTranscriptData = useMemo(() => {
+    const creditsByCode = new Map(allCourses.map((c) => [c.code, Number(c.creditHours) || 0]));
+    const semMap = new Map();
+
+    for (const row of transcript) {
+      const label = row.semesterTaken || `${row.termSeason} / ${row.academicYear}`;
+      if (!semMap.has(label)) {
+        semMap.set(label, {
+          label,
+          termOrder: row.termOrder || 0,
+          rawCourses: []
+        });
+      }
+      semMap.get(label).rawCourses.push(row);
+    }
+
+    const chrono = Array.from(semMap.values()).sort((a, b) => a.termOrder - b.termOrder);
+    const effectiveByCode = new Map();
+    const blocks = [];
+
+    let lastCum = { crAtt: 0, pts: 0, crAch: 0, gpa: student?.gpa ?? 0 };
+
+    for (const sem of chrono) {
+      const rows = sem.rawCourses.map((r) => {
+        const cr = Number(r.creditHours ?? creditsByCode.get(r.courseCode) ?? 0);
+        const gr = r.grade || '--';
+        const isGraded = Object.prototype.hasOwnProperty.call(GRADE_POINTS, gr);
+        const pts = isGraded ? cr * GRADE_POINTS[gr] : 0;
+        const ach = gr === 'F' || gr === 'U' || gr === 'W' || gr === 'I' ? 0 : cr;
+
+        effectiveByCode.set(r.courseCode, { crAtt: cr, gr, pts, crAch: ach, isGraded });
+
+        return {
+          code: r.courseCode,
+          title: r.courseTitle,
+          crAtt: cr.toFixed(1),
+          gr,
+          pts: pts.toFixed(1),
+          crAch: ach.toFixed(1)
+        };
+      });
+
+      let cumCrAtt = 0;
+      let cumPts = 0;
+      let cumCrAch = 0;
+      let gpaDenom = 0;
+      for (const eff of effectiveByCode.values()) {
+        cumCrAtt += eff.crAtt;
+        cumPts += eff.pts;
+        cumCrAch += eff.crAch;
+        if (eff.isGraded) gpaDenom += eff.crAtt;
+      }
+      const cumGpa = gpaDenom > 0 ? cumPts / gpaDenom : 0;
+      lastCum = { crAtt: cumCrAtt, pts: cumPts, crAch: cumCrAch, gpa: cumGpa };
+
+      blocks.push({
+        heading: sem.label,
+        rows,
+        summary: {
+          crAtt: cumCrAtt.toFixed(1),
+          pts: cumPts.toFixed(1),
+          crAch: cumCrAch.toFixed(1),
+          gpa: cumGpa.toFixed(1)
+        }
+      });
+    }
+
+    if (enrollments.length > 0) {
+      const curHeading = enrollments[0].semesterId || 'First Semester / 2026-2027';
+      const curRows = enrollments.map((e) => {
+        const cr = Number(creditsByCode.get(e.courseCode) ?? 3);
+        return {
+          code: e.courseCode,
+          title: e.courseTitle,
+          crAtt: cr.toFixed(1),
+          gr: 'U',
+          pts: '0.0',
+          crAch: '0.0'
+        };
+      });
+      blocks.push({
+        heading: curHeading,
+        rows: curRows,
+        summary: {
+          crAtt: lastCum.crAtt.toFixed(1),
+          pts: lastCum.pts.toFixed(1),
+          crAch: lastCum.crAch.toFixed(1),
+          gpa: (student?.gpa ?? lastCum.gpa).toFixed(1)
+        }
+      });
+    }
+
+    const pairs = [];
+    for (let i = 0; i < blocks.length; i += 2) {
+      pairs.push({
+        left: blocks[i],
+        right: blocks[i + 1] || null
+      });
+    }
+
+    const overallGpa = student?.gpa != null ? Number(student.gpa) : lastCum.gpa;
+    const now = new Date();
+    const dateStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+
+    return {
+      pairs,
+      overallGpa: overallGpa.toFixed(2),
+      dateStr
+    };
+  }, [allCourses, transcript, enrollments, student]);
+
+  const handlePrintUnofficialTranscript = () => {
+    const prevTitle = document.title;
+    const regNo = student?.universityId || student?.id || authService.getUser()?.id || 'Student';
+    document.title = `Unofficial_Transcript_${regNo}`;
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+  };
+
   // Course Roadmap: prerequisite graph (requires & unlocks) + eligibility per course
   const roadmapData = useMemo(() => {
     const courseByCode = new Map(allCourses.map((c) => [c.code, c]));
@@ -413,6 +711,20 @@ const StudentDashboard = () => {
 
         <button
           type="button"
+          className={`portal-sidebar-btn ${activeService === 'transcript' ? 'active' : ''}`}
+          onClick={() => setActiveService('transcript')}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="8" y1="13" x2="16" y2="13" />
+            <line x1="8" y1="17" x2="16" y2="17" />
+          </svg>
+          <span>Unofficial Transcript</span>
+        </button>
+
+        <button
+          type="button"
           className={`portal-sidebar-btn ${activeService === 'schedule' ? 'active' : ''}`}
           onClick={() => setActiveService('schedule')}
         >
@@ -494,6 +806,23 @@ const StudentDashboard = () => {
               <button
                 type="button"
                 className="service-big-card"
+                onClick={() => setActiveService('transcript')}
+              >
+                <div className="service-big-icon">
+                  <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="8" y1="13" x2="16" y2="13" />
+                    <line x1="8" y1="17" x2="16" y2="17" />
+                  </svg>
+                </div>
+                <h2>Unofficial Transcript</h2>
+                <p>View and print your semester-by-semester academic record, grades, points, and cumulative GPA.</p>
+              </button>
+
+              <button
+                type="button"
+                className="service-big-card"
                 onClick={() => setActiveService('schedule')}
               >
                 <div className="service-big-icon">
@@ -504,7 +833,7 @@ const StudentDashboard = () => {
                   </svg>
                 </div>
                 <h2>Student Schedule</h2>
-                <p>Check your weekly Fall 2026/2027 lecture and lab timetable, rooms, and instructors.</p>
+                <p>Check your weekly Fall 2026/2027 lecture and lab timetable, rooms, and professors.</p>
               </button>
 
               <button
@@ -762,6 +1091,239 @@ const StudentDashboard = () => {
           </div>
         )}
 
+        {/* 2b. UNOFFICIAL TRANSCRIPT SERVICE */}
+        {activeService === 'transcript' && (
+          <div>
+            <div className="page-toolbar no-print" style={{ marginBottom: '0.5rem' }}>
+              <div>
+                <h2 style={{ color: 'var(--primary)', margin: 0, fontSize: '1.85rem' }}>
+                  Unofficial Transcript
+                </h2>
+                <p style={{ color: 'var(--text-muted)', margin: '0.3rem 0 0' }}>
+                  Complete semester-by-semester record of every course taken, grades, quality points, and cumulative GPA.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handlePrintUnofficialTranscript}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M6 9V2h12v7" />
+                  <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                  <rect x="6" y="14" width="12" height="8" />
+                </svg>
+                <span>Print / Save as PDF</span>
+              </button>
+            </div>
+
+            <div className="unofficial-tr-sheet">
+              <div className="ut-doc-header">
+                <div className="ut-doc-title-wrap">
+                  <div className="ut-academy-name">
+                    ARAB ACADEMY FOR SCIENCE &amp; TECHNOLOGY &amp; MARITIME TRANSPORT
+                  </div>
+                  <div className="ut-doc-subtitle">UNOFFICIAL TRANSCRIPT</div>
+                </div>
+                <img src="/logo.png" alt="Academy Crest" className="ut-crest-logo" />
+              </div>
+
+              <div className="ut-student-meta">
+                <div className="ut-meta-grid">
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Reg. No.</span>
+                    <span>: <strong>{student.universityId || student.id}</strong></span>
+                  </div>
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Name</span>
+                    <span>: <strong>{student.fullName}</strong></span>
+                  </div>
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Department</span>
+                    <span>: {student.major || 'Computer Engineering'} ,Cairo</span>
+                  </div>
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Academic Advisor</span>
+                    <span>: {student.advisorName || 'N/A'}</span>
+                  </div>
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Standing</span>
+                    <span>: {student.standingStatus} (Semester {student.currentSemesterLevel})</span>
+                  </div>
+                  <div className="ut-meta-row">
+                    <span className="ut-meta-label">Credits Achieved</span>
+                    <span>: {student.totalCreditsCompleted} / 180</span>
+                  </div>
+                </div>
+                <div className="ut-overall-gpa">G.P.A : {unofficialTranscriptData.overallGpa}</div>
+              </div>
+
+              <table className="ut-main-table">
+                <colgroup>
+                  <col style={{ width: '6%' }} />
+                  <col style={{ width: '21%' }} />
+                  <col style={{ width: '4.6%' }} />
+                  <col style={{ width: '3.8%' }} />
+                  <col style={{ width: '4.8%' }} />
+                  <col style={{ width: '4.8%' }} />
+                  <col style={{ width: '5%' }} />
+                  <col style={{ width: '6%' }} />
+                  <col style={{ width: '21%' }} />
+                  <col style={{ width: '4.6%' }} />
+                  <col style={{ width: '3.8%' }} />
+                  <col style={{ width: '4.8%' }} />
+                  <col style={{ width: '4.8%' }} />
+                  <col style={{ width: '5%' }} />
+                </colgroup>
+                <thead>
+                  <tr className="ut-thead-row">
+                    <th>COURSE<br />NO.</th>
+                    <th>COURSE TITLE</th>
+                    <th>CR.<br />ATT.</th>
+                    <th>GR.</th>
+                    <th>PTS.</th>
+                    <th>CR.<br />ACH.</th>
+                    <th className="ut-mid-divider">GPA.</th>
+                    <th>COURSE<br />NO.</th>
+                    <th>COURSE TITLE</th>
+                    <th>CR.<br />ATT.</th>
+                    <th>GR.</th>
+                    <th>PTS.</th>
+                    <th>CR.<br />ACH.</th>
+                    <th>GPA.</th>
+                  </tr>
+                </thead>
+
+                {unofficialTranscriptData.pairs.length === 0 ? (
+                  <tbody>
+                    <tr>
+                      <td colSpan={14} style={{ textAlign: 'center', padding: '1.25rem' }}>
+                        No semester records found yet.
+                      </td>
+                    </tr>
+                  </tbody>
+                ) : (
+                  unofficialTranscriptData.pairs.map((pair, pIdx) => {
+                    const left = pair.left;
+                    const right = pair.right;
+                    const maxRows = Math.max(left.rows.length, right ? right.rows.length : 0, 1);
+
+                    return (
+                      <tbody key={`ut-pair-${pIdx}`} className="ut-pair-tbody">
+                        {/* Semester Heading Row inside Course Title column */}
+                        <tr className="ut-sem-title-row">
+                          <td className="ut-cell-code" />
+                          <td className="ut-sem-heading">{left.heading}</td>
+                          <td />
+                          <td />
+                          <td />
+                          <td />
+                          <td className="ut-mid-divider" />
+                          <td className="ut-cell-code" />
+                          <td className="ut-sem-heading">{right ? right.heading : ''}</td>
+                          <td />
+                          <td />
+                          <td />
+                          <td />
+                          <td />
+                        </tr>
+
+                        {/* Course Rows */}
+                        {Array.from({ length: maxRows }, (_, rIdx) => {
+                          const lc = left.rows[rIdx];
+                          const rc = right ? right.rows[rIdx] : null;
+                          return (
+                            <tr key={`ut-r-${pIdx}-${rIdx}`} className="ut-course-row">
+                              <td className="ut-cell-code">{lc ? lc.code : ''}</td>
+                              <td className="ut-cell-title">{lc ? lc.title : ''}</td>
+                              <td className="ut-cell-num">{lc ? lc.crAtt : ''}</td>
+                              <td className="ut-cell-gr">{lc ? lc.gr : ''}</td>
+                              <td className="ut-cell-num">{lc ? lc.pts : ''}</td>
+                              <td className="ut-cell-num">{lc ? lc.crAch : ''}</td>
+                              <td className="ut-cell-num ut-mid-divider" />
+                              <td className="ut-cell-code">{rc ? rc.code : ''}</td>
+                              <td className="ut-cell-title">{rc ? rc.title : ''}</td>
+                              <td className="ut-cell-num">{rc ? rc.crAtt : ''}</td>
+                              <td className="ut-cell-gr">{rc ? rc.gr : ''}</td>
+                              <td className="ut-cell-num">{rc ? rc.pts : ''}</td>
+                              <td className="ut-cell-num">{rc ? rc.crAch : ''}</td>
+                              <td className="ut-cell-num" />
+                            </tr>
+                          );
+                        })}
+
+                        {/* Semester Cumulative Summary Row */}
+                        <tr className="ut-summary-row">
+                          <td className="ut-sum-blank" />
+                          <td className="ut-sum-blank" />
+                          <td className="ut-sum-box">{left.summary.crAtt}</td>
+                          <td className="ut-sum-shaded" />
+                          <td className="ut-sum-box">{left.summary.pts}</td>
+                          <td className="ut-sum-box">{left.summary.crAch}</td>
+                          <td className="ut-sum-box ut-sum-shaded ut-mid-divider">{left.summary.gpa}</td>
+                          <td className="ut-sum-blank" />
+                          <td className="ut-sum-blank" />
+                          <td className="ut-sum-box">{right ? right.summary.crAtt : ''}</td>
+                          <td className={right ? 'ut-sum-shaded' : 'ut-sum-box'} />
+                          <td className="ut-sum-box">{right ? right.summary.pts : ''}</td>
+                          <td className="ut-sum-box">{right ? right.summary.crAch : ''}</td>
+                          <td className={`ut-sum-box ${right ? 'ut-sum-shaded' : ''} ut-right-edge`}>
+                            {right ? right.summary.gpa : ''}
+                          </td>
+                        </tr>
+                      </tbody>
+                    );
+                  })
+                )}
+              </table>
+
+              {/* Official AAST Grading System & GPA System Footer */}
+              <div className="ut-footer">
+                <div className="ut-footer-top">
+                  <span><strong>Date:</strong> {unofficialTranscriptData.dateStr}</span>
+                  <span className="ut-registrar-label">REGISTRAR</span>
+                </div>
+
+                <div className="ut-legend-wrap">
+                  <div className="ut-grading-legend">
+                    <div className="ut-legend-title">GRADING SYSTEM:</div>
+                    <div className="ut-grading-grid">
+                      <span><strong>A+</strong> &nbsp;12/3</span>
+                      <span><strong>B+</strong> &nbsp;10/3</span>
+                      <span><strong>C+</strong> &nbsp;7/3</span>
+                      <span><strong>D+</strong> &nbsp;4/3</span>
+                      <span><strong>A</strong> &nbsp;&nbsp;11.5/3</span>
+                      <span><strong>B</strong> &nbsp;&nbsp;9/3</span>
+                      <span><strong>C</strong> &nbsp;&nbsp;6/3</span>
+                      <span><strong>D</strong> &nbsp;&nbsp;3/3</span>
+                      <span><strong>A-</strong> &nbsp;11/3</span>
+                      <span><strong>B-</strong> &nbsp;8/3</span>
+                      <span><strong>C-</strong> &nbsp;5/3</span>
+                      <span><strong>F</strong> &nbsp;&nbsp;0.00</span>
+                      <span><strong>U</strong> &nbsp;&nbsp;UNGRADED</span>
+                      <span><strong>P</strong> &nbsp;&nbsp;PASS</span>
+                      <span><strong>W</strong> &nbsp;&nbsp;WITHDRAW</span>
+                      <span><strong>I</strong> &nbsp;&nbsp;INCOMPLETE</span>
+                    </div>
+                  </div>
+
+                  <div className="ut-gpa-legend">
+                    <div className="ut-legend-title">G.P.A SYSTEM:</div>
+                    <div className="ut-gpa-grid">
+                      <span>Excellent</span><span>3.70</span><span>TILL</span><span>4.00</span>
+                      <span>Very Good</span><span>3.30</span><span>LESS THAN</span><span>3.70</span>
+                      <span>Good</span><span>2.70</span><span>LESS THAN</span><span>3.30</span>
+                      <span>Pass</span><span>2.00</span><span>LESS THAN</span><span>2.70</span>
+                      <span>Fail</span><span></span><span>LESS THAN</span><span>2.00</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 3. STUDENT SCHEDULE SERVICE */}
         {activeService === 'schedule' && (
           <div>
@@ -815,7 +1377,7 @@ const StudentDashboard = () => {
                         <th>Course</th>
                         <th>Type</th>
                         <th>Location</th>
-                        <th>Instructor</th>
+                        <th>Professor</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -925,108 +1487,278 @@ const StudentDashboard = () => {
         {/* 5. GUIDANCE TRANSCRIPT SERVICE */}
         {activeService === 'guidance' && (
           <div>
-            <h2 style={{ color: 'var(--primary)', marginBottom: '0.4rem', fontSize: '1.85rem' }}>
-              Guidance Transcript
-            </h2>
-            <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem' }}>
-              Complete 10-semester Computer Engineering degree roadmap (180 credit hours required to graduate).
-            </p>
-
-            <div className="semester-section" style={{ background: 'var(--primary-light)', borderColor: 'var(--primary)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <strong style={{ color: 'var(--primary)', fontSize: '1.05rem' }}>
-                  Graduation Progress: {student.totalCreditsCompleted} / 180 Credits ({progressPct}%)
-                </strong>
-                <span className="semester-badge" style={{ background: 'var(--primary)', color: '#fff' }}>
-                  {Math.max(0, 180 - (student.totalCreditsCompleted || 0))} Credits Remaining
-                </span>
+            {/* Screen Portal View */}
+            <div className="screen-only">
+              <div className="page-toolbar" style={{ marginBottom: '0.4rem' }}>
+                <h2 style={{ color: 'var(--primary)', margin: 0, fontSize: '1.85rem' }}>
+                  Guidance Transcript
+                </h2>
+                <button
+                  type="button"
+                  className="btn btn-primary no-print"
+                  onClick={handlePrintGuidanceTranscript}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+                >
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M6 9V2h12v7" />
+                    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                    <rect x="6" y="14" width="12" height="8" />
+                  </svg>
+                  <span>Print / Save as PDF</span>
+                </button>
               </div>
-              <div className="progress-track">
-                <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+              <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem' }}>
+                Complete 10-semester Computer Engineering degree roadmap (180 credit hours required to graduate).
+              </p>
+
+              <div className="semester-section" style={{ background: 'var(--primary-light)', borderColor: 'var(--primary)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <strong style={{ color: 'var(--primary)', fontSize: '1.05rem' }}>
+                    Graduation Progress: {student.totalCreditsCompleted} / 180 Credits ({progressPct}%)
+                  </strong>
+                  <span className="semester-badge" style={{ background: 'var(--primary)', color: '#fff' }}>
+                    {Math.max(0, 180 - (student.totalCreditsCompleted || 0))} Credits Remaining
+                  </span>
+                </div>
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+                </div>
               </div>
-            </div>
 
-            {guidanceTerms.map((group) => {
-              const passedCount = group.courses.filter((c) => c.status === 'Passed').length;
-              return (
-                <div className="semester-section" key={group.termKey}>
-                  <div className="semester-section-header">
-                    <div className="semester-section-title">{group.title}</div>
-                    <span className="semester-badge">
-                      {passedCount} / {group.courses.length} Completed
-                    </span>
-                  </div>
+              {guidanceTerms.map((group) => {
+                const passedCount = group.courses.filter((c) => c.status === 'Passed').length;
+                return (
+                  <div className="semester-section" key={group.termKey}>
+                    <div className="semester-section-header">
+                      <div className="semester-section-title">{group.title}</div>
+                      <span className="semester-badge">
+                        {passedCount} / {group.courses.length} Completed
+                      </span>
+                    </div>
 
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Course Code</th>
-                        <th>Course Title</th>
-                        <th>Credits</th>
-                        <th>Type</th>
-                        <th>Status</th>
-                        <th>Grade</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {group.courses.map((c) => (
-                        <tr key={c.code}>
-                          <td style={{ fontWeight: '700', color: 'var(--primary)' }}>{c.code}</td>
-                          <td>{c.title}</td>
-                          <td>{c.creditHours}</td>
-                          <td>{c.courseType}</td>
-                          <td>
-                            <span
-                              style={{
-                                padding: '0.2rem 0.65rem',
-                                borderRadius: '999px',
-                                fontSize: '0.82rem',
-                                fontWeight: '700',
-                                background:
-                                  c.status === 'Passed'
-                                    ? '#d1fae5'
-                                    : c.status === 'In Progress'
-                                    ? '#dbeafe'
-                                    : c.status === 'Failed'
-                                    ? '#fee2e2'
-                                    : '#edf2f7',
-                                color:
-                                  c.status === 'Passed'
-                                    ? '#065f46'
-                                    : c.status === 'In Progress'
-                                    ? '#1e40af'
-                                    : c.status === 'Failed'
-                                    ? '#991b1b'
-                                    : '#4a5568'
-                              }}
-                            >
-                              {c.status}
-                            </span>
-                          </td>
-                          <td>
-                            {c.grade ? (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Course Code</th>
+                          <th>Course Title</th>
+                          <th>Credits</th>
+                          <th>Type</th>
+                          <th>Status</th>
+                          <th>Grade</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.courses.map((c) => (
+                          <tr key={c.code}>
+                            <td style={{ fontWeight: '700', color: 'var(--primary)' }}>{c.code}</td>
+                            <td>{c.title}</td>
+                            <td>{c.creditHours}</td>
+                            <td>{c.courseType}</td>
+                            <td>
                               <span
                                 style={{
-                                  ...gradeBadgeStyle(c.grade),
                                   padding: '0.2rem 0.65rem',
                                   borderRadius: '999px',
+                                  fontSize: '0.82rem',
                                   fontWeight: '700',
-                                  fontSize: '0.85rem'
+                                  background:
+                                    c.status === 'Passed'
+                                      ? '#d1fae5'
+                                      : c.status === 'In Progress'
+                                      ? '#dbeafe'
+                                      : c.status === 'Failed'
+                                      ? '#fee2e2'
+                                      : '#edf2f7',
+                                  color:
+                                    c.status === 'Passed'
+                                      ? '#065f46'
+                                      : c.status === 'In Progress'
+                                      ? '#1e40af'
+                                      : c.status === 'Failed'
+                                      ? '#991b1b'
+                                      : '#4a5568'
                                 }}
                               >
-                                {c.grade}
+                                {c.status}
                               </span>
-                            ) : (
-                              <span style={{ color: 'var(--text-muted)' }}>—</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            })}
+                            </td>
+                            <td>
+                              {c.grade ? (
+                                <span
+                                  style={{
+                                    ...gradeBadgeStyle(c.grade),
+                                    padding: '0.2rem 0.65rem',
+                                    borderRadius: '999px',
+                                    fontWeight: '700',
+                                    fontSize: '0.85rem'
+                                  }}
+                                >
+                                  {c.grade}
+                                </span>
+                              ) : (
+                                <span style={{ color: 'var(--text-muted)' }}>—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Dedicated Official AAST Guidance Transcript Sheet (Print / Save as PDF ONLY) */}
+            <div className="print-only official-gt-doc">
+              <div className="official-gt-title-box">
+                <div>College Of Engineering &amp; Technology</div>
+                <div>{student.major || 'Computer Engineering'} ,Cairo</div>
+                <div>Core And Elective Course List</div>
+              </div>
+
+              <div className="official-gt-meta">
+                <div><strong>Reg. No.:</strong> {student.universityId || student.id}</div>
+                <div><strong>Student Name:</strong> {student.fullName}</div>
+                <div><strong>Academic Advisor:</strong> {student.advisorName || 'N/A'}</div>
+                <div><strong>Semester Level:</strong> {student.currentSemesterLevel}</div>
+              </div>
+
+              <table className="official-gt-table">
+                <colgroup>
+                  <col style={{ width: '6.5%' }} />
+                  <col style={{ width: '21.5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '10.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '6.5%' }} />
+                  <col style={{ width: '21.5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '10.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                </colgroup>
+                <tbody>
+                  {officialGuidanceSheet.pairs.map((pair) => {
+                    const rowCount = Math.max(pair.left.length, pair.right.length, 1);
+                    return [
+                      <tr key={`hdr-${pair.leftTitle}`} className="official-gt-sem-row">
+                        <th colSpan={6} className="official-gt-half-left">{pair.leftTitle}</th>
+                        <th colSpan={6}>{pair.rightTitle}</th>
+                      </tr>,
+                      <tr key={`sub-${pair.leftTitle}`} className="official-gt-col-row">
+                        <th>Code</th>
+                        <th>Course Title</th>
+                        <th>Term</th>
+                        <th>Preq.Code</th>
+                        <th>Cr.</th>
+                        <th className="official-gt-half-left">Gr.</th>
+                        <th>Code</th>
+                        <th>Course Title</th>
+                        <th>Term</th>
+                        <th>Preq.Code</th>
+                        <th>Cr.</th>
+                        <th>Gr.</th>
+                      </tr>,
+                      ...Array.from({ length: rowCount }, (_, idx) => {
+                        const l = pair.left[idx];
+                        const r = pair.right[idx];
+                        return (
+                          <tr key={`row-${pair.leftTitle}-${idx}`}>
+                            <td className={l?.shaded ? 'gt-shaded' : ''}>{l ? l.code : ''}</td>
+                            <td className={`gt-title ${l?.shaded ? 'gt-shaded' : ''}`}>{l ? l.title : ''}</td>
+                            <td className="gt-center">{l ? l.term : ''}</td>
+                            <td className="gt-center">{l ? l.preq : ''}</td>
+                            <td className="gt-center">{l ? l.cr : ''}</td>
+                            <td className="gt-center gt-grade official-gt-half-left">{l ? l.gr : '--'}</td>
+                            <td className={r?.shaded ? 'gt-shaded' : ''}>{r ? r.code : ''}</td>
+                            <td className={`gt-title ${r?.shaded ? 'gt-shaded' : ''}`}>{r ? r.title : ''}</td>
+                            <td className="gt-center">{r ? r.term : ''}</td>
+                            <td className="gt-center">{r ? r.preq : ''}</td>
+                            <td className="gt-center">{r ? r.cr : ''}</td>
+                            <td className="gt-center gt-grade">{r ? r.gr : '--'}</td>
+                          </tr>
+                        );
+                      })
+                    ];
+                  })}
+
+                  {(officialGuidanceSheet.electivesLeft.length > 0 || officialGuidanceSheet.electivesRight.length > 0) && (() => {
+                    const rowCount = Math.max(officialGuidanceSheet.electivesLeft.length, officialGuidanceSheet.electivesRight.length);
+                    return [
+                      <tr key="hdr-electives" className="official-gt-sem-row">
+                        <th colSpan={6} className="official-gt-half-left">ELECTIVE COURSES</th>
+                        <th colSpan={6}>ELECTIVE COURSES ( CONT. )</th>
+                      </tr>,
+                      <tr key="sub-electives" className="official-gt-col-row">
+                        <th>Code</th>
+                        <th>Course Title</th>
+                        <th>Term</th>
+                        <th>Preq.Code</th>
+                        <th>Cr.</th>
+                        <th className="official-gt-half-left">Gr.</th>
+                        <th>Code</th>
+                        <th>Course Title</th>
+                        <th>Term</th>
+                        <th>Preq.Code</th>
+                        <th>Cr.</th>
+                        <th>Gr.</th>
+                      </tr>,
+                      ...Array.from({ length: rowCount }, (_, idx) => {
+                        const l = officialGuidanceSheet.electivesLeft[idx];
+                        const r = officialGuidanceSheet.electivesRight[idx];
+                        return (
+                          <tr key={`row-elec-${idx}`}>
+                            <td className={l?.shaded ? 'gt-shaded' : ''}>{l ? l.code : ''}</td>
+                            <td className={`gt-title ${l?.shaded ? 'gt-shaded' : ''}`}>{l ? l.title : ''}</td>
+                            <td className="gt-center">{l ? l.term : ''}</td>
+                            <td className="gt-center">{l ? l.preq : ''}</td>
+                            <td className="gt-center">{l ? l.cr : ''}</td>
+                            <td className="gt-center gt-grade official-gt-half-left">{l ? l.gr : '--'}</td>
+                            <td className={r?.shaded ? 'gt-shaded' : ''}>{r ? r.code : ''}</td>
+                            <td className={`gt-title ${r?.shaded ? 'gt-shaded' : ''}`}>{r ? r.title : ''}</td>
+                            <td className="gt-center">{r ? r.term : ''}</td>
+                            <td className="gt-center">{r ? r.preq : ''}</td>
+                            <td className="gt-center">{r ? r.cr : ''}</td>
+                            <td className="gt-center gt-grade">{r ? r.gr : '--'}</td>
+                          </tr>
+                        );
+                      })
+                    ];
+                  })()}
+                </tbody>
+              </table>
+
+              <table className="official-gt-summary">
+                <tbody>
+                  <tr>
+                    <th className="official-gt-sum-label">Semester</th>
+                    {officialGuidanceSheet.recentSummary.map((col, idx) => (
+                      <td key={`sum-sem-${idx}`}>
+                        {col.termNum ? (
+                          <div className="official-gt-sem-split">
+                            <span>{col.termNum}</span>
+                            <span>{col.year}</span>
+                          </div>
+                        ) : ''}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <th className="official-gt-sum-label">Credits</th>
+                    {officialGuidanceSheet.recentSummary.map((col, idx) => (
+                      <td key={`sum-cr-${idx}`}>{col.credits}</td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <th className="official-gt-sum-label">GPA</th>
+                    {officialGuidanceSheet.recentSummary.map((col, idx) => (
+                      <td key={`sum-gpa-${idx}`}>{col.gpa}</td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import Navbar from './components/Navbar';
 import ProtectedRoute from './components/ProtectedRoute';
 import PixieWidget from './components/PixieWidget';
+import ToastContainer from './components/ToastContainer';
 
 // Pages
 import Home from './pages/Home';
@@ -15,6 +16,8 @@ import Instructors from './pages/Instructors';
 import InstructorDashboard from './pages/InstructorDashboard';
 import StudentDashboard from './pages/StudentDashboard';
 import AdminDashboard from './pages/AdminDashboard';
+import AdvisorDashboard from './pages/AdvisorDashboard';
+import Account from './pages/Account';
 
 function AppLayout() {
   const location = useLocation();
@@ -33,7 +36,9 @@ function AppLayout() {
 
   const isFullWidthRoute =
     location.pathname.startsWith('/student-dashboard') ||
+    location.pathname.startsWith('/professor-dashboard') ||
     location.pathname.startsWith('/instructor-dashboard') ||
+    location.pathname.startsWith('/advisor-dashboard') ||
     location.pathname.startsWith('/admin-dashboard') ||
     location.pathname === '/login' ||
     location.pathname === '/register';
@@ -41,6 +46,7 @@ function AppLayout() {
   return (
     <>
       <Navbar />
+      <ToastContainer />
       <div className={isFullWidthRoute ? '' : 'container'}>
         <Routes>
           {/* Public Routes */}
@@ -74,6 +80,14 @@ function AppLayout() {
             }
           />
           <Route
+            path="/professors/*"
+            element={
+              <ProtectedRoute allowedRoles={['Admin', 'Instructor', 'Professor', 'Advisor', 'Student']}>
+                <Instructors />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/instructors/*"
             element={
               <ProtectedRoute allowedRoles={['Admin', 'Instructor', 'Professor', 'Advisor', 'Student']}>
@@ -90,9 +104,25 @@ function AppLayout() {
             }
           />
           <Route
+            path="/advisor-dashboard/*"
+            element={
+              <ProtectedRoute allowedRoles={['Advisor']}>
+                <AdvisorDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/professor-dashboard/*"
+            element={
+              <ProtectedRoute allowedRoles={['Instructor', 'Professor']}>
+                <InstructorDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/instructor-dashboard/*"
             element={
-              <ProtectedRoute allowedRoles={['Instructor', 'Professor', 'Advisor']}>
+              <ProtectedRoute allowedRoles={['Instructor', 'Professor']}>
                 <InstructorDashboard />
               </ProtectedRoute>
             }
@@ -102,6 +132,15 @@ function AppLayout() {
             element={
               <ProtectedRoute allowedRoles={['Student']}>
                 <StudentDashboard />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/account"
+            element={
+              <ProtectedRoute>
+                <Account />
               </ProtectedRoute>
             }
           />

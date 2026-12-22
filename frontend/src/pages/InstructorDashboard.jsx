@@ -1,8 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
 import api from '../services/api';
 import Students from './Students';
-import ScheduleTicketsPanel from '../components/ScheduleTicketsPanel';
 
 const computeLetterGrade = (total, finalExam) => {
   if (total === null || total === undefined) return null;
@@ -32,11 +30,8 @@ const gradeBadgeStyle = (grade) => {
 };
 
 const InstructorDashboard = () => {
-  const location = useLocation();
-  // 'home' | 'courses' | 'rosters' | 'students' | 'tickets'
-  const [activeService, setActiveService] = useState(() =>
-    new URLSearchParams(window.location.search).get('tab') === 'tickets' ? 'tickets' : 'home'
-  );
+  // 'home' | 'courses' | 'rosters' | 'students'
+  const [activeService, setActiveService] = useState('home');
   const [instructor, setInstructor] = useState(null);
   const [courses, setCourses] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
@@ -45,6 +40,8 @@ const InstructorDashboard = () => {
 
   // Selected course in Grades & Rosters slide bar
   const [selectedCourseCode, setSelectedCourseCode] = useState(null);
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterSort, setRosterSort] = useState('name_asc');
   const sliderRef = useRef(null);
 
   // Edit marks modal state
@@ -59,20 +56,9 @@ const InstructorDashboard = () => {
 
   useEffect(() => {
     const goHome = () => setActiveService('home');
-    const openTickets = () => setActiveService('tickets');
     window.addEventListener('portal-go-home', goHome);
-    window.addEventListener('portal-open-tickets', openTickets);
-    return () => {
-      window.removeEventListener('portal-go-home', goHome);
-      window.removeEventListener('portal-open-tickets', openTickets);
-    };
+    return () => window.removeEventListener('portal-go-home', goHome);
   }, []);
-
-  useEffect(() => {
-    if (new URLSearchParams(location.search).get('tab') === 'tickets') {
-      setActiveService('tickets');
-    }
-  }, [location.search]);
 
   const fetchData = async () => {
     try {
@@ -171,13 +157,25 @@ const InstructorDashboard = () => {
   if (error) return <div className="container"><p style={{ color: 'var(--danger)' }}>{error}</p></div>;
   if (!instructor) return <div className="container"><p>No profile found.</p></div>;
 
-  const activeRoster = selectedCourseCode ? enrollmentsByCourse.get(selectedCourseCode) || [] : [];
+  const rawRoster = selectedCourseCode ? enrollmentsByCourse.get(selectedCourseCode) || [] : [];
+  const activeRoster = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    return rawRoster
+      .filter((e) => !q || e.studentName.toLowerCase().includes(q) || e.studentId.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (rosterSort === 'name_desc') return b.studentName.localeCompare(a.studentName);
+        if (rosterSort === 'id_asc') return a.studentId.localeCompare(b.studentId);
+        if (rosterSort === 'grade_desc') return (b.grade ?? -1) - (a.grade ?? -1);
+        if (rosterSort === 'grade_asc') return (a.grade ?? 999) - (b.grade ?? 999);
+        return a.studentName.localeCompare(b.studentName);
+      });
+  }, [rawRoster, rosterSearch, rosterSort]);
 
   return (
     <div className="student-portal-shell">
       {/* FIXED LEFT SIDEBAR */}
       <aside className="portal-sidebar">
-        <div className="portal-sidebar-title">{instructor.role} Services</div>
+        <div className="portal-sidebar-title">Professor Services</div>
 
         <button
           type="button"
@@ -230,20 +228,6 @@ const InstructorDashboard = () => {
           </svg>
           <span>Students Directory</span>
         </button>
-
-        {instructor.role === 'Advisor' && (
-          <button
-            type="button"
-            className={`portal-sidebar-btn ${activeService === 'tickets' ? 'active' : ''}`}
-            onClick={() => setActiveService('tickets')}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M9 11l3 3L22 4" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-            </svg>
-            <span>Schedule Tickets</span>
-          </button>
-        )}
       </aside>
 
       {/* MAIN CONTENT */}
@@ -253,7 +237,7 @@ const InstructorDashboard = () => {
           <div className="services-home-wrapper">
             <div className="services-home-header">
               <h1>Welcome, {instructor.fullName}</h1>
-              <p>{instructor.role} · {instructor.department} — Select a service below or from the left menu.</p>
+              <p>Professor · {instructor.department} — Select a service below or from the left menu.</p>
             </div>
 
             <div className="services-big-grid">
@@ -293,23 +277,6 @@ const InstructorDashboard = () => {
                 <h2>Students Directory</h2>
                 <p>Search all students, check GPA, credits, academic standings, and advisor assignments.</p>
               </button>
-
-              {instructor.role === 'Advisor' && (
-                <button
-                  type="button"
-                  className="service-big-card"
-                  onClick={() => setActiveService('tickets')}
-                >
-                  <div className="service-big-icon">
-                    <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="1.8">
-                      <path d="M9 11l3 3L22 4" />
-                      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-                    </svg>
-                  </div>
-                  <h2>Schedule Tickets</h2>
-                  <p>Review Pixie schedule proposals sorted by priority and risk level, and approve registrations.</p>
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -415,6 +382,24 @@ const InstructorDashboard = () => {
                   <button type="button" className="semester-slider-arrow" onClick={() => scrollCourses(1)}>›</button>
                 </div>
 
+                <div className="toolbar-bar">
+                  <input
+                    type="text"
+                    className="search-input"
+                    style={{ maxWidth: '280px' }}
+                    placeholder="Search student by name or ID..."
+                    value={rosterSearch}
+                    onChange={(e) => setRosterSearch(e.target.value)}
+                  />
+                  <select className="toolbar-select" value={rosterSort} onChange={(e) => setRosterSort(e.target.value)}>
+                    <option value="name_asc">Arrange by: Student Name (A–Z)</option>
+                    <option value="name_desc">Arrange by: Student Name (Z–A)</option>
+                    <option value="id_asc">Arrange by: Student ID</option>
+                    <option value="grade_desc">Arrange by: Grade (High → Low)</option>
+                    <option value="grade_asc">Arrange by: Grade (Low → High)</option>
+                  </select>
+                </div>
+
                 <div className="semester-section">
                   <div className="semester-section-header">
                     <div className="semester-section-title">
@@ -488,11 +473,6 @@ const InstructorDashboard = () => {
 
         {/* 4. STUDENTS DIRECTORY */}
         {activeService === 'students' && <Students />}
-
-        {/* 5. ADVISOR SCHEDULE TICKETS */}
-        {activeService === 'tickets' && instructor.role === 'Advisor' && (
-          <ScheduleTicketsPanel />
-        )}
       </main>
 
       {/* Edit Marks Modal */}

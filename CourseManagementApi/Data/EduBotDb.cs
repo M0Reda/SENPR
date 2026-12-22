@@ -62,6 +62,42 @@ public class EduBotDb
             await ticketCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        // 1c. Security & feature tables/columns (idempotent, safe to run on every start)
+        const string securitySql = @"
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INT NOT NULL DEFAULT 0;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS lockout_until TIMESTAMP WITH TIME ZONE;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP WITH TIME ZONE;
+            ALTER TABLE advising_tickets ADD COLUMN IF NOT EXISTS decision_note TEXT;
+
+            CREATE TABLE IF NOT EXISTS security_events (
+                event_id BIGSERIAL PRIMARY KEY,
+                user_id VARCHAR(20),
+                event_type VARCHAR(40) NOT NULL,
+                detail VARCHAR(500),
+                ip_address VARCHAR(64),
+                user_agent VARCHAR(300),
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_security_events_user ON security_events(user_id);
+
+            CREATE TABLE IF NOT EXISTS notifications (
+                notification_id BIGSERIAL PRIMARY KEY,
+                user_id VARCHAR(20) NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                title VARCHAR(120) NOT NULL,
+                message VARCHAR(1000) NOT NULL,
+                category VARCHAR(30) NOT NULL DEFAULT 'General',
+                is_read BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);";
+
+        await using (var cmd = new NpgsqlCommand(securitySql, conn))
+        {
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         // 2. Replace placeholder seed hashes with real BCrypt hashes so seeded users can log in
         const string placeholderHash = "$2b$12$e8Y2bZ7QYV9vQ4mB1cZ0g.o7hH5kM6lK3pW1yT9xP8uQ0rS5vW2qK";
         const string brokenAdminHash = ".o7hH5kM6lK3pW1yT9xP8uQ0rS5vW2qK";
@@ -83,6 +119,13 @@ public class EduBotDb
             await UpdateRolePasswordsAsync(conn, "Professor", staffHash, placeholderHash, brokenAdminHash, cancellationToken);
             await UpdateRolePasswordsAsync(conn, "Instructor", staffHash, placeholderHash, brokenAdminHash, cancellationToken);
             await UpdateRolePasswordsAsync(conn, "Student", studentHash, placeholderHash, brokenAdminHash, cancellationToken);
+        }
+
+        // 3. Unify Instructor and Professor: all teaching faculty use the Professor role
+        await using (var unifyRoleCmd = new NpgsqlCommand(
+            "UPDATE users SET role = 'Professor'::user_role_type WHERE role::text = 'Instructor';", conn))
+        {
+            await unifyRoleCmd.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 

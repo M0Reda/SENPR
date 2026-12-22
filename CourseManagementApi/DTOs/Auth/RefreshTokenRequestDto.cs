@@ -2,10 +2,12 @@ using System.ComponentModel.DataAnnotations;
 
 namespace CourseManagementApi.DTOs.Auth;
 
+/// <summary>
+/// Optional body for /api/auth/refresh. Browsers use the HttpOnly cookie instead;
+/// the body is only for non-browser clients.
+/// </summary>
 public class RefreshTokenRequestDto
 {
-    [Required]
-    [MinLength(10)]
     [MaxLength(500)]
-    public string RefreshToken { get; set; } = string.Empty;
+    public string? RefreshToken { get; set; }
 }

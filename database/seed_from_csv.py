@@ -8,9 +8,6 @@ already has rows, it does nothing -- real data is never overwritten.
 
 Only operational tables are loaded. Advising_QA / EduBot_Training are model
 training data and are NOT copied into the portal database.
-
-NOTE: academic_semesters registration/drop/withdrawal/exam dates are PLACEHOLDERS
-derived from the term (the CSVs don't contain them). Replace with the real calendar.
 """
 
 from __future__ import annotations
@@ -39,8 +36,8 @@ def rows(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def nul(v: str):
-    return None if v == "" else v
+def nul(v: str | None):
+    return None if v is None or v == "" else v
 
 
 def copy(cur, table: str, cols: list[str], data) -> int:
@@ -66,6 +63,10 @@ def semester_row(label: str) -> tuple:
 
 
 def main() -> None:
+    with psycopg.connect(DSN, autocommit=True) as pg_ddl:
+        pg_ddl.execute("ALTER TYPE ticket_status_type ADD VALUE IF NOT EXISTS 'Declined';")
+        pg_ddl.execute("ALTER TABLE advising_tickets ADD COLUMN IF NOT EXISTS decision_note TEXT;")
+
     with psycopg.connect(DSN) as pg, pg.cursor() as cur:
         if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
             print("seed: users already populated -> nothing to do.")
@@ -75,7 +76,8 @@ def main() -> None:
         users = rows("Users.csv")
         copy(cur, "users", ["user_id", "role", "first_name", "last_name", "personal_email", "university_email",
                             "is_email_activated"],
-             [(u["user_id"], u["role"], u["first_name"], u["last_name"], u["personal_email"], u["university_email"],
+             [(u["user_id"], "Professor" if u["role"] == "Instructor" else u["role"],
+               u["first_name"], u["last_name"], u["personal_email"], u["university_email"],
                u["is_email_activated"].upper() == "TRUE") for u in users])
 
         offerings = rows("Course_Offerings.csv")
@@ -93,9 +95,10 @@ def main() -> None:
 
         copy(cur, "students",
              ["student_id", "major", "current_semester_level", "total_credits_completed", "gpa", "standing_status",
-              "enrollment_phase", "advisor_id"],
+              "enrollment_phase", "advisor_id", "consecutive_probation_warnings"],
              [(s["student_id"], s["major"], int(s["current_semester_level"]), int(s["total_credits_completed"]),
-               nul(s["gpa"]), s["standing_status"], s["enrollment_phase"], s["advisor_id"]) for s in rows("Students.csv")])
+               nul(s["gpa"]), s["standing_status"], s["enrollment_phase"], s["advisor_id"],
+               int(s.get("consecutive_probation_warnings") or 0)) for s in rows("Students.csv")])
 
         copy(cur, "courses",
              ["course_code", "course_title", "credit_hours", "course_type", "recommended_term", "catalog_order"],
@@ -109,6 +112,18 @@ def main() -> None:
              [(o["offering_id"], o["course_code"], off_label[o["offering_id"]], o["professor_id"], o["instructor_id"])
               for o in offerings])
 
+        if (DATA / "Class_Schedules.csv").exists():
+            copy(cur, "class_schedules",
+                 ["schedule_id", "offering_id", "session_type", "day_of_week", "start_time", "end_time",
+                  "building", "room_number"],
+                 [(int(s["schedule_id"]), s["offering_id"], s["session_type"], s["day_of_week"],
+                   s["start_time"], s["end_time"], s["building"], s["room_number"])
+                  for s in rows("Class_Schedules.csv")])
+            cur.execute(
+                "SELECT setval(pg_get_serial_sequence('class_schedules', 'schedule_id'), "
+                "COALESCE((SELECT MAX(schedule_id) FROM class_schedules), 1));"
+            )
+
         copy(cur, "course_enrollments",
              ["enrollment_id", "offering_id", "student_id", "seventh_week_score", "twelfth_week_score",
               "prefinal_score", "final_exam_score", "total_score", "instructor_feedback"],
@@ -120,6 +135,36 @@ def main() -> None:
              ["transcript_id", "student_id", "course_code", "semester_taken", "grade", "points", "status"],
              [(t["transcript_id"], t["student_id"], t["course_code"], t["semester_taken"], t["grade"], t["points"],
                t["status"]) for t in trs])
+
+        if (DATA / "Student_Holds.csv").exists():
+            copy(cur, "student_holds",
+                 ["hold_id", "student_id", "hold_type", "reason", "blocks_registration", "is_active",
+                  "created_at", "resolved_at"],
+                 [(int(h["hold_id"]), h["student_id"], h["hold_type"], h["reason"],
+                   h["blocks_registration"].upper() == "TRUE", h["is_active"].upper() == "TRUE",
+                   h["created_at"], nul(h.get("resolved_at")))
+                  for h in rows("Student_Holds.csv")])
+            cur.execute(
+                "SELECT setval(pg_get_serial_sequence('student_holds', 'hold_id'), "
+                "COALESCE((SELECT MAX(hold_id) FROM student_holds), 1));"
+            )
+
+        if (DATA / "Advising_Tickets.csv").exists():
+            cur.execute("ALTER TABLE advising_tickets ADD COLUMN IF NOT EXISTS decision_note TEXT;")
+            copy(cur, "advising_tickets",
+                 ["ticket_id", "student_id", "intent_category", "status", "priority", "assigned_to",
+                  "academic_term", "academic_week", "created_at", "decision_note"],
+                 [(t["ticket_id"], t["student_id"], t["intent_category"], t["status"], t["priority"],
+                   t["assigned_to"], t["academic_term"], int(t["academic_week"]), t["created_at"],
+                   nul(t.get("decision_note")))
+                  for t in rows("Advising_Tickets.csv")])
+
+        if (DATA / "Advising_Messages.csv").exists():
+            copy(cur, "advising_messages",
+                 ["ticket_id", "turn_no", "role", "message_text", "sent_at"],
+                 [(m["ticket_id"], int(m["turn_no"]), m["role"], m["message_text"], m["sent_at"])
+                  for m in rows("Advising_Messages.csv")])
+
     print("seed: done (commit).")
 
 

@@ -1,6 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import api from '../services/api';
 import authService from '../services/authService';
+import TempPasswordModal from '../components/TempPasswordModal';
+import { getErrorMessage } from '../services/api';
+import { toast } from '../services/toast';
 
 const Students = () => {
   const [students, setStudents] = useState([]);
@@ -8,6 +11,9 @@ const Students = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('name_asc');
+  const [standingFilter, setStandingFilter] = useState('all');
+  const [semesterFilter, setSemesterFilter] = useState('all');
   const [page, setPage] = useState(1);
   const pageSize = 25;
 
@@ -17,7 +23,7 @@ const Students = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState(null);
-  const [showPassword, setShowPassword] = useState(false);
+  const [tempPw, setTempPw] = useState(null);
 
   const [registerData, setRegisterData] = useState({
     username: '',
@@ -53,7 +59,7 @@ const Students = () => {
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, sortBy, standingFilter, semesterFilter]);
 
   const handleRegisterChange = (e) => {
     const { name, value } = e.target;
@@ -70,11 +76,19 @@ const Students = () => {
   const handleRegisterSubmit = async (e) => {
     e.preventDefault();
     try {
-      await authService.register({ ...registerData, role: 'Student' });
+      // Admin-only endpoint: the server generates a temporary password the student must change.
+      const res = await api.post('/admin/users', {
+        userId: registerData.username.trim(),
+        fullName: registerData.fullName,
+        role: 'Student',
+        major: registerData.major || null,
+      });
       closeAddModal();
+      setTempPw({ userId: res.data.user.id, password: res.data.temporaryPassword });
+      toast.success(`Student ${res.data.user.id} registered.`);
       fetchData();
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to register student.');
+      toast.error(getErrorMessage(err, 'Failed to register student.'));
     }
   };
 
@@ -99,49 +113,104 @@ const Students = () => {
         courseId: enrollData.courseId
       });
       closeEnrollModal();
-      alert('Successfully enrolled!');
+      toast.success('Successfully enrolled!');
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to enroll student.');
+      toast.error(getErrorMessage(err, 'Failed to enroll student.'));
     }
   };
 
-  const q = searchQuery.toLowerCase();
-  const filteredStudents = students.filter(s =>
-    (s.fullName && s.fullName.toLowerCase().includes(q)) ||
-    (s.universityId && s.universityId.toLowerCase().includes(q)) ||
-    (s.email && s.email.toLowerCase().includes(q)) ||
-    (s.standingStatus && s.standingStatus.toLowerCase().includes(q)) ||
-    (s.advisorName && s.advisorName.toLowerCase().includes(q))
-  );
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return students
+      .filter((s) => {
+        if (standingFilter !== 'all' && !(s.standingStatus || '').toLowerCase().includes(standingFilter.toLowerCase())) return false;
+        if (semesterFilter !== 'all' && String(s.currentSemesterLevel) !== semesterFilter) return false;
+        if (
+          q &&
+          !(s.fullName && s.fullName.toLowerCase().includes(q)) &&
+          !(s.universityId && s.universityId.toLowerCase().includes(q)) &&
+          !(s.email && s.email.toLowerCase().includes(q)) &&
+          !(s.standingStatus && s.standingStatus.toLowerCase().includes(q)) &&
+          !(s.advisorName && s.advisorName.toLowerCase().includes(q))
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        switch (sortBy) {
+          case 'name_desc': return (b.fullName || '').localeCompare(a.fullName || '');
+          case 'id_asc': return (a.universityId || '').localeCompare(b.universityId || '');
+          case 'id_desc': return (b.universityId || '').localeCompare(a.universityId || '');
+          case 'gpa_desc': return (b.gpa ?? -1) - (a.gpa ?? -1);
+          case 'gpa_asc': return (a.gpa ?? 99) - (b.gpa ?? 99);
+          case 'sem_desc': return (b.currentSemesterLevel || 0) - (a.currentSemesterLevel || 0);
+          case 'sem_asc': return (a.currentSemesterLevel || 0) - (b.currentSemesterLevel || 0);
+          case 'advisor_asc': return (a.advisorName || '').localeCompare(b.advisorName || '');
+          default: return (a.fullName || '').localeCompare(b.fullName || '');
+        }
+      });
+  }, [students, searchQuery, sortBy, standingFilter, semesterFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
   const pagedStudents = filteredStudents.slice((page - 1) * pageSize, page * pageSize);
 
   return (
     <div>
-      <div className="flex-between">
-        <h2>Students Directory ({filteredStudents.length})</h2>
+      <div className="flex-between" style={{ marginBottom: '1.25rem' }}>
+        <h2 style={{ color: 'var(--primary)', fontSize: '1.85rem' }}>
+          Students Directory ({filteredStudents.length})
+        </h2>
         {isAdmin && (
           <button className="btn btn-primary" onClick={openAddModal}>Register New Student</button>
         )}
       </div>
 
-      <div className="search-container">
+      <div className="toolbar-bar">
         <input
           type="text"
           className="search-input"
-          placeholder="Search 1,000 students by name, ID, email, standing, or advisor..."
+          style={{ maxWidth: '280px' }}
+          placeholder="Search name, ID, email, or advisor..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
         />
+
+        <select className="toolbar-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+          <option value="name_asc">Arrange by: Name (A–Z)</option>
+          <option value="name_desc">Arrange by: Name (Z–A)</option>
+          <option value="id_asc">Arrange by: Student ID (Asc)</option>
+          <option value="id_desc">Arrange by: Student ID (Desc)</option>
+          <option value="gpa_desc">Arrange by: GPA (High → Low)</option>
+          <option value="gpa_asc">Arrange by: GPA (Low → High)</option>
+          <option value="sem_desc">Arrange by: Semester (High → Low)</option>
+          <option value="sem_asc">Arrange by: Semester (Low → High)</option>
+          <option value="advisor_asc">Arrange by: Advisor (A–Z)</option>
+        </select>
+
+        <select className="toolbar-select" value={semesterFilter} onChange={(e) => setSemesterFilter(e.target.value)}>
+          <option value="all">Semester: All</option>
+          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+            <option key={n} value={String(n)}>Semester {n}</option>
+          ))}
+        </select>
+
+        <select className="toolbar-select" value={standingFilter} onChange={(e) => setStandingFilter(e.target.value)}>
+          <option value="all">Standing: All</option>
+          <option value="Excellent">Excellent</option>
+          <option value="Very Good">Very Good</option>
+          <option value="Good">Good</option>
+          <option value="Pass">Pass</option>
+          <option value="Probation">Academic Probation</option>
+        </select>
       </div>
 
-      {error && <div style={{ color: 'red', marginTop: '1rem' }}>{error}</div>}
+      {error && <div style={{ color: 'red', marginBottom: '1rem' }}>{error}</div>}
 
       {loading ? (
         <p>Loading students...</p>
       ) : (
-        <>
+        <div className="semester-section">
           <table>
             <thead>
               <tr>
@@ -163,19 +232,21 @@ const Students = () => {
               ) : (
                 pagedStudents.map(student => (
                   <tr key={student.id}>
-                    <td style={{ fontWeight: '600' }}>{student.universityId}</td>
+                    <td style={{ fontWeight: '700', color: 'var(--primary)' }}>{student.universityId}</td>
                     <td>
-                      <div>{student.fullName}</div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{student.email}</div>
+                      <div style={{ fontWeight: '600' }}>{student.fullName}</div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{student.email}</div>
                     </td>
                     <td>Sem {student.currentSemesterLevel} ({student.enrollmentPhase})</td>
                     <td>{student.totalCreditsCompleted} / 180</td>
-                    <td style={{ fontWeight: '600' }}>{student.gpa != null ? student.gpa.toFixed(1) : 'New'}</td>
+                    <td style={{ fontWeight: '700', color: student.gpa != null && student.gpa < 2.0 ? '#c53030' : 'var(--primary)' }}>
+                      {student.gpa != null ? student.gpa.toFixed(1) : 'New'}
+                    </td>
                     <td>{student.standingStatus}</td>
                     <td>{student.advisorName}</td>
                     {isAdmin && (
                       <td>
-                        <button className="btn btn-primary" onClick={() => openEnrollModal(student)}>Enroll</button>
+                        <button className="btn btn-primary" style={{ padding: '0.35rem 0.85rem', fontSize: '0.84rem' }} onClick={() => openEnrollModal(student)}>Enroll</button>
                       </td>
                     )}
                   </tr>
@@ -193,7 +264,7 @@ const Students = () => {
               <button className="btn" disabled={page >= totalPages} onClick={() => setPage(p => Math.min(totalPages, p + 1))}>Next</button>
             </div>
           </div>
-        </>
+        </div>
       )}
 
       {isModalOpen && isAdmin && (
@@ -205,35 +276,7 @@ const Students = () => {
                 <label>Student ID</label>
                 <input type="text" name="username" className="form-control" value={registerData.username} onChange={handleRegisterChange} required />
               </div>
-              <div className="form-group" style={{ position: 'relative' }}>
-                <label>Password (Min 6 characters)</label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  name="password"
-                  className="form-control"
-                  value={registerData.password}
-                  onChange={handleRegisterChange}
-                  required
-                  style={{ paddingRight: '60px' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  style={{
-                    position: 'absolute',
-                    right: '10px',
-                    top: '38px',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    fontSize: '0.9rem',
-                    fontWeight: '600',
-                    color: 'var(--primary)'
-                  }}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', margin: '0 0 1rem' }}>A temporary password will be generated. The student must change it at first sign-in.</p>
               <div className="form-group">
                 <label>Full Name</label>
                 <input type="text" name="fullName" className="form-control" value={registerData.fullName} onChange={handleRegisterChange} required />
@@ -281,6 +324,7 @@ const Students = () => {
           </div>
         </div>
       )}
+      <TempPasswordModal userId={tempPw?.userId} password={tempPw?.password} title="Student registered" onClose={() => setTempPw(null)} />
     </div>
   );
 };

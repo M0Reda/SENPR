@@ -88,7 +88,7 @@ public class InstructorService : IInstructorService
         {
             await using (var cmd = new NpgsqlCommand(@"
                 INSERT INTO users (user_id, role, first_name, last_name, personal_email, university_email, password_hash)
-                VALUES (@uid, 'Instructor'::user_role_type, @fn, @ln, @pemail, @uemail, @hash);", conn, tx))
+                VALUES (@uid, 'Professor'::user_role_type, @fn, @ln, @pemail, @uemail, @hash);", conn, tx))
             {
                 cmd.Parameters.AddWithValue("uid", userId);
                 cmd.Parameters.AddWithValue("fn", fn);
@@ -226,7 +226,8 @@ public class InstructorService : IInstructorService
     private static InstructorReadDto MapInstructor(NpgsqlDataReader r)
     {
         var uid = r.GetString(0);
-        var role = r.GetString(4);
+        var rawRole = r.GetString(4);
+        var role = rawRole == "Instructor" ? "Professor" : rawRole;
         var office = r.IsDBNull(6) ? null : r.GetString(6);
         return new InstructorReadDto
         {

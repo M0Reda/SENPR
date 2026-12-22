@@ -117,9 +117,9 @@ public class EnrollmentService : IEnrollmentService
             }
 
             string profId, instId;
-            await using (var pCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text = 'Professor' LIMIT 1;", conn))
+            await using (var pCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text IN ('Professor', 'Instructor') LIMIT 1;", conn))
                 profId = (await pCmd.ExecuteScalarAsync(cancellationToken))?.ToString() ?? "Admin";
-            await using (var iCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text = 'Instructor' LIMIT 1;", conn))
+            await using (var iCmd = new NpgsqlCommand("SELECT user_id FROM users WHERE role::text IN ('Professor', 'Instructor') OFFSET 1 LIMIT 1;", conn))
                 instId = (await iCmd.ExecuteScalarAsync(cancellationToken))?.ToString() ?? profId;
 
             offeringId = $"OFF2026_{dto.CourseId}";
@@ -164,7 +164,7 @@ public class EnrollmentService : IEnrollmentService
     public async Task<EnrollmentReadDto?> UpdateAsync(string id, UpdateEnrollmentDto dto, CancellationToken cancellationToken = default)
     {
         if (!_currentUser.IsAdmin && !_currentUser.IsInstructor)
-            throw new ForbiddenException("Only administrators or instructors can update grades.");
+            throw new ForbiddenException("Only administrators or professors can update grades.");
 
         await using var conn = await _db.OpenConnectionAsync(cancellationToken);
 

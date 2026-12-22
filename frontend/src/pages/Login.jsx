@@ -1,16 +1,20 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import authService from '../services/authService';
+import { useNavigate, Link, useSearchParams, Navigate } from 'react-router-dom';
+import authService, { getPortalHomePath } from '../services/authService';
+import { getErrorMessage } from '../services/api';
 
 const Login = () => {
   const [formData, setFormData] = useState({
     username: '',
     password: ''
   });
+  const [params] = useSearchParams();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
   const navigate = useNavigate();
+  const sessionExpired = params.get('expired') === '1';
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -23,20 +27,22 @@ const Login = () => {
     setLoading(true);
 
     try {
-      await authService.login(formData.username, formData.password);
-      
-      const user = authService.getUser();
-      if (user?.role === 'Admin') navigate('/admin-dashboard');
-      else if (['Instructor', 'Professor', 'Advisor'].includes(user?.role)) navigate('/instructor-dashboard');
-      else if (user?.role === 'Student') navigate('/student-dashboard');
-      else navigate('/');
-      
+      const result = await authService.login(formData.username.trim(), formData.password);
+      if (result.mustChangePassword) {
+        navigate('/account?force=1');
+        return;
+      }
+      navigate(getPortalHomePath(authService.getUser()?.role));
     } catch (err) {
-      setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
+      setError(getErrorMessage(err, 'Login failed. Please check your credentials.'));
     } finally {
       setLoading(false);
     }
   };
+
+  if (authService.isAuthenticated()) {
+    return <Navigate to={getPortalHomePath(authService.getUser()?.role)} replace />;
+  }
 
   return (
     <div className="auth-split-container">
@@ -46,16 +52,18 @@ const Login = () => {
           <h2 style={{ color: 'var(--primary)', marginBottom: '1.5rem', textAlign: 'center', fontSize: '2rem' }}>Welcome Back</h2>
           <p style={{ textAlign: 'center', color: 'var(--text-muted)', marginBottom: '2rem' }}>Sign in to Vanguard University Portal</p>
           
-          {error && <div style={{ color: 'var(--danger)', marginBottom: '1.5rem', fontWeight: '600', textAlign: 'center' }}>{error}</div>}
+          {sessionExpired && !error && <div className="alert alert-info">Your session ended. Please sign in again.</div>}
+          {error && <div className="alert alert-error" role="alert">{error}</div>}
           
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label>University ID</label>
+              <label>University ID or email</label>
               <input 
                 type="text" 
                 name="username" 
                 className="form-control" 
-                placeholder="e.g. Admin, EMP090128, or 201003465"
+                placeholder="e.g. 201003465 or name@aast.edu"
+                autoComplete="username"
                 value={formData.username} 
                 onChange={handleChange} 
                 required 
@@ -71,6 +79,7 @@ const Login = () => {
                 value={formData.password} 
                 onChange={handleChange} 
                 required 
+                autoComplete="current-password"
                 style={{ paddingRight: '60px' }}
               />
               <button 
@@ -91,8 +100,18 @@ const Login = () => {
                 {showPassword ? 'Hide' : 'Show'}
               </button>
             </div>
+            <div style={{ textAlign: 'right', marginTop: '-0.5rem' }}>
+              <button type="button" className="btn-link" onClick={() => setShowForgot((v) => !v)}>Forgot password?</button>
+            </div>
+            {showForgot && (
+              <div className="alert alert-info" style={{ marginTop: '0.75rem' }}>
+                For your security, passwords can only be reset by the university administration.
+                Contact the IT / Student Affairs office with your University ID — they will give you a temporary
+                password, and you will choose a new one the first time you sign in.
+              </div>
+            )}
             <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '1rem', padding: '0.8rem' }} disabled={loading}>
-              {loading ? 'Authenticating...' : 'Sign In'}
+              {loading ? 'Signing in…' : 'Sign In'}
             </button>
           </form>
           <div style={{ marginTop: '2rem', textAlign: 'center' }}>

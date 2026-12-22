@@ -100,7 +100,8 @@ CREATE TYPE ticket_status_type AS ENUM (
     'Resolved',
     'Escalated',
     'Open',
-    'Closed'
+    'Closed',
+    'Declined'
 );
 
 -- ----------------------------------------------------------------------------
@@ -342,6 +343,7 @@ CREATE TABLE advising_tickets (
     assigned_to VARCHAR(20) NOT NULL REFERENCES users(user_id) ON DELETE RESTRICT,
     academic_term VARCHAR(30) NOT NULL DEFAULT 'First Semester / 2026-2027',
     academic_week INT NOT NULL DEFAULT 12,
+    decision_note TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 

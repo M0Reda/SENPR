@@ -39,7 +39,7 @@ public class UserService : IUserService
                 Id = reader.GetString(0),
                 FullName = $"{reader.GetString(1)} {reader.GetString(2)}".Trim(),
                 Email = reader.GetString(3),
-                Role = reader.GetString(4)
+                Role = reader.GetString(4) == "Instructor" ? "Professor" : reader.GetString(4)
             });
         }
         return result;
@@ -67,12 +67,13 @@ public class UserService : IUserService
         if (!await reader.ReadAsync(cancellationToken))
             return null;
 
+        var rawRole = reader.GetString(4);
         return new UserReadDto
         {
             Id = reader.GetString(0),
             FullName = $"{reader.GetString(1)} {reader.GetString(2)}".Trim(),
             Email = reader.GetString(3),
-            Role = reader.GetString(4)
+            Role = rawRole == "Instructor" ? "Professor" : rawRole
         };
     }
 }

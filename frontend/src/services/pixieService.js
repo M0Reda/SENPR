@@ -1,5 +1,6 @@
 import axios from 'axios';
-import Cookies from 'js-cookie';
+import { getAccessToken, clearSession } from './session';
+import { refreshSession } from './api';
 
 // Same-origin path proxied by nginx (docker) or the Vite dev proxy (npm run dev).
 const PIXIE_URL = import.meta.env.VITE_PIXIE_URL || '/pixie';
@@ -7,10 +8,30 @@ const PIXIE_URL = import.meta.env.VITE_PIXIE_URL || '/pixie';
 const client = axios.create({ baseURL: PIXIE_URL, timeout: 300000 });
 
 client.interceptors.request.use((config) => {
-  const token = Cookies.get('token');
+  const token = getAccessToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
+
+client.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const { response, config } = error;
+    if (response?.status === 401 && config && !config._retried) {
+      config._retried = true;
+      try {
+        await refreshSession();
+        return client(config);
+      } catch {
+        clearSession();
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login?expired=1';
+        }
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 const formatDetail = (detail) => {
   if (typeof detail === 'string') return detail;

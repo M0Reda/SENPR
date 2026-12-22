@@ -1,23 +1,28 @@
 import { useState, useEffect } from 'react';
 import api from '../services/api';
 import authService from '../services/authService';
+import TempPasswordModal from '../components/TempPasswordModal';
+import { getErrorMessage } from '../services/api';
+import { toast } from '../services/toast';
 
 const Instructors = () => {
   const [instructors, setInstructors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('name_asc');
 
   const user = authService.getUser();
   const isAdmin = user && user.role === 'Admin';
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingInstructor, setEditingInstructor] = useState(null);
-  const [showPassword, setShowPassword] = useState(false);
+  const [tempPw, setTempPw] = useState(null);
 
   const [registerData, setRegisterData] = useState({
     username: '',
-    password: '',
+    role: 'Professor',
     fullName: '',
     departmentId: ''
   });
@@ -37,7 +42,7 @@ const Instructors = () => {
       setInstructors(response.data);
       setError('');
     } catch (err) {
-      setError('Failed to fetch instructors. Please try again.');
+      setError('Failed to fetch faculty & advisors. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -59,7 +64,7 @@ const Instructors = () => {
 
   const openAddModal = () => {
     setEditingInstructor(null);
-    setRegisterData({ username: '', password: '', fullName: '', departmentId: '' });
+    setRegisterData({ username: '', role: 'Professor', fullName: '', departmentId: '' });
     setIsModalOpen(true);
   };
 
@@ -86,73 +91,107 @@ const Instructors = () => {
       if (editingInstructor) {
         await api.put(`/instructors/${editingInstructor.id}`, profileData);
       } else {
-        await authService.register({
-          ...registerData,
-          role: 'Instructor'
+        // Admin-only endpoint: the server generates a temporary password the user must change.
+        const res = await api.post('/admin/users', {
+          userId: registerData.username.trim(),
+          fullName: registerData.fullName,
+          role: registerData.role,
+          department: registerData.departmentId || null,
         });
+        setTempPw({ userId: res.data.user.id, password: res.data.temporaryPassword });
       }
       closeModal();
+      toast.success(editingInstructor ? 'Profile saved.' : 'Staff account created.');
       fetchInstructors();
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to save instructor. Check constraints (e.g. password rules).');
+      toast.error(getErrorMessage(err, 'Failed to save.'));
     }
   };
 
   const q = searchQuery.toLowerCase();
-  const filteredInstructors = instructors.filter(i =>
-    (i.fullName && i.fullName.toLowerCase().includes(q)) ||
-    (i.department && i.department.toLowerCase().includes(q)) ||
-    (i.email && i.email.toLowerCase().includes(q))
-  );
+  const normalizeStaffRole = (r) => (r === 'Instructor' ? 'Professor' : r);
+  const filteredInstructors = instructors
+    .map((i) => ({ ...i, role: normalizeStaffRole(i.role) }))
+    .filter(i => {
+      if (roleFilter !== 'all' && i.role !== roleFilter) return false;
+      return (
+        (i.fullName && i.fullName.toLowerCase().includes(q)) ||
+        (i.department && i.department.toLowerCase().includes(q)) ||
+        (i.email && i.email.toLowerCase().includes(q)) ||
+        (i.id && i.id.toLowerCase().includes(q))
+      );
+    })
+    .sort((a, b) => {
+      if (sortBy === 'name_desc') return (b.fullName || '').localeCompare(a.fullName || '');
+      if (sortBy === 'role') return (a.role || '').localeCompare(b.role || '') || (a.fullName || '').localeCompare(b.fullName || '');
+      if (sortBy === 'id_asc') return (a.id || '').localeCompare(b.id || '');
+      return (a.fullName || '').localeCompare(b.fullName || '');
+    });
 
   return (
     <div>
-      <div className="flex-between">
-        <h2>Instructors Directory</h2>
+      <div className="flex-between" style={{ marginBottom: '1.25rem' }}>
+        <h2 style={{ color: 'var(--primary)', fontSize: '1.85rem' }}>
+          Faculty & Advisors ({filteredInstructors.length})
+        </h2>
         {isAdmin && (
-          <button className="btn btn-primary" onClick={openAddModal}>Add New Instructor</button>
+          <button className="btn btn-primary" onClick={openAddModal}>Add New Faculty</button>
         )}
       </div>
 
-      <div className="search-container">
+      <div className="toolbar-bar">
         <input
           type="text"
           className="search-input"
-          placeholder="Search instructors by name, email, or department..."
+          style={{ maxWidth: '280px' }}
+          placeholder="Search by name, ID, email, or department..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
         />
+
+        <select className="toolbar-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+          <option value="all">Role: All ({instructors.length})</option>
+          <option value="Professor">Professors</option>
+          <option value="Advisor">Advisors</option>
+        </select>
+
+        <select className="toolbar-select" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+          <option value="name_asc">Arrange by: Name (A–Z)</option>
+          <option value="name_desc">Arrange by: Name (Z–A)</option>
+          <option value="role">Arrange by: Role</option>
+          <option value="id_asc">Arrange by: Employee ID</option>
+        </select>
       </div>
 
       {error && <div style={{ color: 'red', marginTop: '1rem' }}>{error}</div>}
 
       {loading ? (
-        <p>Loading instructors...</p>
+        <p>Loading faculty &amp; advisors...</p>
       ) : (
         <table>
           <thead>
             <tr>
               <th>Name</th>
+              <th>Role</th>
               <th>Email</th>
               <th>Department</th>
               <th>Office</th>
-              <th>Bio</th>
               {isAdmin && <th>Actions</th>}
             </tr>
           </thead>
           <tbody>
             {filteredInstructors.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? "6" : "5"} style={{ textAlign: 'center' }}>No instructors found.</td>
+                <td colSpan={isAdmin ? "6" : "5"} style={{ textAlign: 'center' }}>No faculty or advisors found.</td>
               </tr>
             ) : (
               filteredInstructors.map(instructor => (
                 <tr key={instructor.id}>
                   <td style={{ fontWeight: '600' }}>{instructor.fullName}</td>
+                  <td><span className={`role-pill role-${(instructor.role || '').toLowerCase()}`}>{instructor.role}</span></td>
                   <td>{instructor.email}</td>
                   <td>{instructor.department || 'N/A'}</td>
                   <td>{instructor.profile?.officeLocation || 'N/A'}</td>
-                  <td>{instructor.profile?.bio || 'N/A'}</td>
                   {isAdmin && (
                     <td>
                       <button className="btn btn-primary" onClick={() => openEditModal(instructor)}>Edit Profile</button>
@@ -168,42 +207,21 @@ const Instructors = () => {
       {isModalOpen && isAdmin && (
         <div className="modal-overlay">
           <div className="modal-content">
-            <h3>{editingInstructor ? `Edit Profile: ${editingInstructor.fullName}` : 'Register New Instructor'}</h3>
+            <h3>{editingInstructor ? `Edit Profile: ${editingInstructor.fullName}` : 'Add New Faculty / Advisor'}</h3>
             <form onSubmit={handleSubmit}>
               {!editingInstructor ? (
                 <>
                   <div className="form-group">
-                    <label>Email or Username</label>
+                    <label>Staff ID</label>
                     <input type="text" name="username" className="form-control" value={registerData.username} onChange={handleRegisterChange} required />
                   </div>
-                  <div className="form-group" style={{ position: 'relative' }}>
-                    <label>Password (Min 6 characters)</label>
-                    <input
-                      type={showPassword ? "text" : "password"}
-                      name="password"
-                      className="form-control"
-                      value={registerData.password}
-                      onChange={handleRegisterChange}
-                      required
-                      style={{ paddingRight: '60px' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      style={{
-                        position: 'absolute',
-                        right: '10px',
-                        top: '38px',
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        fontSize: '0.9rem',
-                        fontWeight: '600',
-                        color: 'var(--secondary)'
-                      }}
-                    >
-                      {showPassword ? 'Hide' : 'Show'}
-                    </button>
+                  <div className="form-group">
+                    <label>Role</label>
+                    <select name="role" className="form-control" value={registerData.role} onChange={handleRegisterChange}>
+                      <option value="Professor">Professor</option>
+                      <option value="Advisor">Advisor</option>
+                    </select>
+                    <small style={{ color: 'var(--text-muted)' }}>A temporary password will be generated; they must change it at first sign-in.</small>
                   </div>
                   <div className="form-group">
                     <label>Full Name</label>
@@ -246,6 +264,7 @@ const Instructors = () => {
           </div>
         </div>
       )}
+      <TempPasswordModal userId={tempPw?.userId} password={tempPw?.password} title="Staff account created" onClose={() => setTempPw(null)} />
     </div>
   );
 };
